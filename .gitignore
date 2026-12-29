@@ -1,0 +1,30 @@
+# Local state, access details and business data
+data/
+.env
+.env.*
+*.ini
+*.toml
+*.pem
+*.key
+*.sqlite*
+*.db*
+*.log
+*.xlsx
+*.xls
+*.csv
+*.zip
+*.png
+reports/
+outputs/
+backups/
+RELEASE
+# Tools and dependencies
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+.vscode/
+.idea/

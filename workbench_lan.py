@@ -1,0 +1,175 @@
+"""One local service, with optional code-protected access on a pinned office IPv4 address."""
+import ipaddress
+import json
+import secrets
+import socket
+import time
+from contextlib import ExitStack
+from fastapi.responses import FileResponse, JSONResponse
+
+COOKIE = 'term_lan_session'
+LIFETIME = 8 * 3600
+
+
+def fail(code, reason):
+    return JSONResponse({'detail': reason}, status_code=code)
+
+
+class LanGateway:
+    def __init__(self, port):
+        self.port = port
+        self.interface = None
+        self.allow_analysis = False
+        self.failures = {}
+        self.sessions = {}
+        self.code = None
+
+    def configure(self, address):
+        iface = ipaddress.IPv4Interface(address)
+        private = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
+        if (not any(iface.network.subnet_of(ipaddress.ip_network(s)) for s in private)
+                or not 24 <= iface.network.prefixlen <= 30
+                or iface.ip in (iface.network.network_address, iface.network.broadcast_address)):
+            raise ValueError('局域网地址或网段无效')
+        self.interface = iface
+        self.rotate()
+
+    def rotate(self):
+        alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
+        self.code = '-'.join(''.join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3))
+        self.sessions.clear()
+        self.failures.clear()
+
+    @property
+    def url(self):
+        return f'http://{self.interface.ip}:{self.port}/' if self.interface else None
+
+    def classify(self, request):
+        # Uvicorn proxy headers are disabled. Trust only the socket addresses.
+        if not request.client or len(request.headers.getlist('host')) != 1:
+            return None
+        peer = request.client.host
+        host = request.headers['host'].lower()
+        local = {f'127.0.0.1:{self.port}', f'localhost:{self.port}'}
+        if peer == 'testclient' and host in local | {'testserver'}:
+            return 'local'
+        if peer == '127.0.0.1' and host in local:
+            return 'local'
+        if not self.interface or host != f'{self.interface.ip}:{self.port}':
+            return None
+        try:
+            ip = ipaddress.IPv4Address(peer)
+        except ValueError:
+            return None
+        net = self.interface.network
+        if ip in net and ip not in (net.network_address, net.broadcast_address):
+            return 'lan'
+        return None
+
+    def session(self, request):
+        key = request.cookies.get(COOKIE)
+        row = self.sessions.get(key)
+        if row and row[0] == request.client.host and row[1] > time.monotonic():
+            return row[2]
+        return None
+
+    async def login(self, request):
+        ip, now = request.client.host, time.monotonic()
+        invalid = [at for at in self.failures.get(ip, []) if now-at < 60]
+        if len(invalid) >= 6:
+            return fail(429, '尝试次数较多，请一分钟后再试。')
+        try:
+            value = (await request.json()).get('code', '')
+            clean = value.strip().replace('-', '').replace(' ', '').upper()
+        except (ValueError, AttributeError):
+            return fail(400, '请输入访问码。')
+        if not clean.isascii() or not secrets.compare_digest(clean, self.code.replace('-', '')):
+            self.failures[ip] = invalid + [now]
+            return fail(401, '访问码不正确或已更换，请在本机查看当前访问码。')
+        self.failures.pop(ip, None)
+        self.sessions = {k:v for k,v in self.sessions.items() if v[1] > now}
+        if len(self.sessions) >= 256:
+            return fail(429, '当前登录设备较多，请稍后再试。')
+        sid = secrets.token_urlsafe(32)
+        self.sessions[sid] = (ip, now + LIFETIME, secrets.token_urlsafe(32))
+        response = JSONResponse({'ok': True})
+        response.set_cookie(COOKIE, sid, max_age=LIFETIME, httponly=True, samesite='strict')
+        return response
+
+    async def route(self, request, call_next, root, local_key):
+        scope = self.classify(request)
+        if not scope:
+            return fail(403, '访问地址或来源不在允许范围。')
+        remote = scope == 'lan'
+        request.state.remote = remote
+        host = request.headers['host']
+        path, method = request.url.path, request.method
+        if request.headers.get('origin') not in (None, 'http://' + host):
+            return fail(403, '请从本站打开页面。')
+        if method not in ('GET','HEAD'):
+            length = request.headers.get('content-length', '')
+            if (method != 'POST' or not length.isdecimal() or len(length)>5 or int(length)>8192
+                    or 'transfer-encoding' in request.headers
+                    or request.headers.get('content-type','').split(';')[0].strip().lower()!='application/json'):
+                return fail(403, '请求格式不正确。')
+        if remote and path == '/api/lan/login' and method == 'POST':
+            return await self.login(request)
+        token = self.session(request) if remote else local_key
+        if remote and not token:
+            if method == 'GET' and path == '/':
+                return FileResponse(root/'static/lan-login.html')
+            if method == 'GET' and path in ('/static/lan-login.js','/static/app.css','/static/icon.svg'):
+                return await call_next(request)
+            return fail(401, '请先输入局域网访问码。')
+        request.state.console_key = token
+        if method == 'POST':
+            provided = request.headers.get('x-console-key','')
+            if not provided.isascii() or not secrets.compare_digest(provided,token):
+                return fail(403, '请求无效或页面已过期，请刷新页面。')
+            if remote:
+                if path == '/api/lan/logout':
+                    self.sessions.pop(request.cookies.get(COOKIE), None)
+                    result = JSONResponse({'ok': True})
+                    result.delete_cookie(COOKIE)
+                    return result
+                if path == '/api/analyze':
+                    if not self.allow_analysis:
+                        return fail(403, '请先在本机的「局域网」面板开启远程分析。')
+                elif path != '/api/negatives/preview':
+                    return fail(403, '此操作仅限本机。')
+            elif self.interface and path == '/api/lan/access':
+                try:
+                    command = (await request.json()).get('action')
+                except (ValueError, AttributeError):
+                    return fail(400, '请重新打开局域网设置。')
+                if command == 'rotate':
+                    self.rotate()
+                    self.allow_analysis = False
+                elif command in ('enable','disable'):
+                    self.allow_analysis = command == 'enable'
+                elif command != 'view':
+                    return fail(400, '未识别的操作。')
+                return JSONResponse(dict(url=self.url, code=self.code, allowAnalysis=self.allow_analysis))
+        return await call_next(request)
+
+    def serve(self, app, state, *, allow_lan=False):
+        import uvicorn
+        with ExitStack() as stack:
+            def listener(ip):
+                sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+                if hasattr(socket,'SO_EXCLUSIVEADDRUSE'):
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                sock.bind((ip,self.port))
+                return sock
+            listeners = [listener('127.0.0.1')]
+            config = state/'lan.json'
+            if allow_lan and config.is_file():
+                try:
+                    address = json.loads(config.read_text('utf-8-sig'))['address']
+                    self.configure(address)
+                    listeners.append(listener(str(self.interface.ip)))
+                except (OSError,ValueError,KeyError,TypeError):
+                    self.interface = None
+                    print('局域网地址不可用，请核对 data/lan.json 和网卡。本机入口仍可使用。',flush=True)
+            config = uvicorn.Config(app, proxy_headers=False, access_log=False, log_level='warning')
+            uvicorn.Server(config).run(sockets=listeners)

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>搜索词分析 · 局域网登录</title>
+<link rel="icon" href="/static/icon.svg"><link rel="stylesheet" href="/static/app.css">
+<script defer src="/static/lan-login.js"></script>
+</head>
+<body class="lanLogin"><main class="lanWelcome">
+<div class="brand"><img src="/static/icon.svg" width="36" height="36" alt="">搜索词分析</div>
+<h1>访问局域网工作台</h1>
+<p>请从部署电脑的「局域网」面板获取访问码。登录后可以查看分析规则和报告、导出词表、预览否定范围。</p>
+<form id="join">
+<label for="code">访问码</label>
+<input type="password" id="code" required autocomplete="off" maxlength="28" autocapitalize="characters" spellcheck="false" aria-describedby="error" placeholder="输入 12 位访问码" autofocus>
+<p id="error" role="alert"></p>
+<button class="primary" type="submit">进入工作台</button>
+</form>
+<div class="lanFoot">登录有效期为 8 小时。请仅在可信的办公网络使用，离开共享设备前退出。</div>
+</main></body></html>
