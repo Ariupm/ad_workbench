@@ -163,9 +163,9 @@ async function lanPanel(action='view'){
  const data=await api('lan/access',{action});
  modal('局域网访问',`<div class="pad lanShare">
   <label>同一网段的访问地址<input id="lanAddress" readonly value="${esc(data.url)}"></label>
-  <label>本次启动的访问码<input id="lanKey" readonly value="${esc(data.code)}" autocomplete="off"></label>
+  <label>固定访问码<input id="lanKey" readonly value="${esc(data.code)}" autocomplete="off"></label>
   <div class="actions">${btn('copyInvite','复制地址和访问码','copy','primary')}${btn('rotateCode','更换访问码','','sm')}</div>
-  <p class="dbnote">仅向可信同事提供访问码。登录后可以查看广告数据、导出报告和预览否定范围，无法更改广告。登录有效期为 8 小时，服务重启会更换访问码。</p>
+  <p class="dbnote">仅向可信同事提供访问码。登录后可以查看广告数据、导出报告和预览否定范围，无法更改广告。访问码长期有效，仅在本机手动更换时改变。每次登录有效 8 小时，超时或服务重启后用原码重新登录。</p>
   <div class="dbrow"><b>允许局域网发起分析</b>${btn('lanPolicy',data.allowAnalysis?'关闭远程分析':'开启远程分析','','sm',data.allowAnalysis?'disable':'enable')}</div>
   <p class="dbnote">当前${data.allowAnalysis?'已开启':'已关闭'}。开启后，已登录的同事可使用本机 Codex 额度分析活动，相关搜索词和指标将发送到评审服务。更改后请让对方刷新页面。</p>
   <div class="lanFoot">HTTP 连接未加密，仅适合可信局域网。请勿将地址转发到公网。</div>
@@ -615,7 +615,7 @@ const ruleGuide=[
  ]],
  ['operation','否定操作与局域网权限','生成报告、预览和复制都不会提交广告变更。',[
    ...originalV10Guide.find(item=>item[0]==='operation')[3],
-   ['局域网访问','在部署电脑打开「局域网」面板取得地址和访问码。登录后可查看规则与报告、导出词表、预览否定范围。局域网不能提交否定或核验回执。'],
+   ['局域网访问','在部署电脑打开「局域网」面板取得地址和固定访问码。只有手动更换时原码才失效。登录后可查看规则与报告、导出词表、预览否定范围。局域网不能提交否定或核验回执。'],
    ['远程分析','由部署电脑单独开启，默认关闭。开启后会使用部署电脑的 Codex 额度。更换访问码会退出所有局域网会话并关闭远程分析。']
  ]]
 ];

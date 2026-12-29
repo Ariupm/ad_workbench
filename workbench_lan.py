@@ -7,6 +7,8 @@ import time
 from contextlib import ExitStack
 from fastapi.responses import FileResponse, JSONResponse
 
+from lan_code import LanCodeStore, new_code
+
 COOKIE = 'term_lan_session'
 LIFETIME = 8 * 3600
 
@@ -23,22 +25,37 @@ class LanGateway:
         self.failures = {}
         self.sessions = {}
         self.code = None
+        self.store = None
 
-    def configure(self, address):
+    def configure(self, address, *, store=None):
         iface = ipaddress.IPv4Interface(address)
         private = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
         if (not any(iface.network.subnet_of(ipaddress.ip_network(s)) for s in private)
                 or not 24 <= iface.network.prefixlen <= 30
                 or iface.ip in (iface.network.network_address, iface.network.broadcast_address)):
             raise ValueError('局域网地址或网段无效')
+        code = store.load() if store is not None else None
+        if code is None:
+            code = new_code()
+            if store is not None:
+                store.save(code)
         self.interface = iface
-        self.rotate()
+        self.store = store
+        self._activate(code)
 
-    def rotate(self):
-        alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
-        self.code = '-'.join(''.join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3))
+    def _activate(self, code):
+        self.code = code
+        self.allow_analysis = False
         self.sessions.clear()
         self.failures.clear()
+
+    def rotate(self):
+        value = new_code()
+        while value == self.code:
+            value = new_code()
+        if self.store is not None:
+            self.store.save(value)
+        self._activate(value)
 
     @property
     def url(self):
@@ -143,8 +160,10 @@ class LanGateway:
                 except (ValueError, AttributeError):
                     return fail(400, '请重新打开局域网设置。')
                 if command == 'rotate':
-                    self.rotate()
-                    self.allow_analysis = False
+                    try:
+                        self.rotate()
+                    except (OSError, ValueError):
+                        return fail(503, '保存新访问码失败。原码仍可使用，请检查本机存储权限。')
                 elif command in ('enable','disable'):
                     self.allow_analysis = command == 'enable'
                 elif command != 'view':
@@ -166,10 +185,10 @@ class LanGateway:
             if allow_lan and config.is_file():
                 try:
                     address = json.loads(config.read_text('utf-8-sig'))['address']
-                    self.configure(address)
+                    self.configure(address, store=LanCodeStore(state))
                     listeners.append(listener(str(self.interface.ip)))
                 except (OSError,ValueError,KeyError,TypeError):
                     self.interface = None
-                    print('局域网地址不可用，请核对 data/lan.json 和网卡。本机入口仍可使用。',flush=True)
+                    print('局域网未启动。请核对网卡、data/lan.json 与 data/lan-access 中原访问码的可读性。本机入口仍可使用。',flush=True)
             config = uvicorn.Config(app, proxy_headers=False, access_log=False, log_level='warning')
             uvicorn.Server(config).run(sockets=listeners)

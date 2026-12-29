@@ -229,3 +229,90 @@ class TestLan(unittest.TestCase):
         self.control("disable")
         self.assertEqual(self.remote.post("/api/analyze", json=self.selection).status_code, 403)
         self.submit.assert_called_once()
+
+    @staticmethod
+    def memory_store(initial=None):
+        store = Mock(spec_set=["load", "save"])
+        store.load.return_value = initial
+
+        def save(code):
+            store.load.return_value = code
+
+        store.save.side_effect = save
+        return store
+
+    def restart_with(self, store):
+        # A new gateway has process-local sessions. Only the simulated store survives.
+        gateway = workbench_lan.LanGateway(self.site.PORT)
+        gateway.configure(self.server_ip + "/24", store=store)
+        self.site.lan = self.gateway = gateway
+
+    def test_first_start_saves_once_restart_reuses_code_but_not_session(self):
+        store = self.memory_store()
+        self.restart_with(store)
+        first = self.control("view")["code"]
+        self.assertTrue(first)
+        store.save.assert_called_once_with(first)
+        self.login(code=first)
+        old_key = self.remote.headers["x-console-key"]
+        self.control("enable")
+        self.control("disable")
+        self.restart_with(store)
+        self.assertEqual(self.remote.get("/api/history").status_code, 401)
+        self.assertEqual(self.control("view")["code"], first)
+        self.login(code=first)
+        self.assertNotEqual(self.remote.headers["x-console-key"], old_key)
+        store.save.assert_called_once_with(first)
+
+    def test_only_local_rotate_replaces_saved_code_and_revokes_previous_access(self):
+        previous = "ABCD-EFGH-2345"
+        store = self.memory_store(previous)
+        self.restart_with(store)
+        self.assertEqual(self.control("view")["code"], previous)
+        self.login(code=previous)
+        self.assertEqual(self.remote.post("/api/lan/access", json={"action": "rotate"}).status_code, 403)
+        store.save.assert_not_called()
+        changed = self.control("rotate")["code"]
+        self.assertNotEqual(changed, previous)
+        store.save.assert_called_once_with(changed)
+        for restarted in (False, True):
+            with self.subTest(restarted=restarted):
+                if restarted:
+                    self.restart_with(store)
+                self.assertEqual(self.control("view")["code"], changed)
+                self.assertEqual(self.remote.get("/api/history").status_code, 401)
+                self.assertEqual(self.remote.post("/api/lan/login", json={"code": previous}).status_code, 401)
+                self.login(code=changed)
+        store.save.assert_called_once_with(changed)
+
+    def test_unreadable_store_is_not_treated_as_first_start(self):
+        store = self.memory_store("ABCD-EFGH-2345")
+        store.load.side_effect = ValueError("simulated corrupt record")
+        gateway = workbench_lan.LanGateway(self.site.PORT)
+        with self.assertRaises(ValueError):
+            gateway.configure(self.server_ip + "/24", store=store)
+        store.save.assert_not_called()
+        self.assertIsNone(gateway.code)
+        store.load.side_effect = None
+        self.restart_with(store)
+        self.assertEqual(self.control("view")["code"], "ABCD-EFGH-2345")
+        store.save.assert_not_called()
+
+    def test_failed_rotation_preserves_code_session_and_saved_value(self):
+        previous = "ABCD-EFGH-2345"
+        store = self.memory_store(previous)
+        self.restart_with(store)
+        self.login(code=previous)
+        key = self.remote.headers["x-console-key"]
+        store.save.side_effect = OSError("simulated write failure")
+        response = self.local.post("/api/lan/access", json={"action": "rotate"})
+        self.assertEqual(response.status_code, 503)
+        store.save.assert_called_once()
+        self.assertNotIn(store.save.call_args.args[0], response.text)
+        self.assertEqual(self.control("view")["code"], previous)
+        self.assertEqual(self.remote.get("/api/settings").json()["token"], key)
+        self.assertEqual(self.remote.get("/api/history").status_code, 200)
+        self.login(self.browser("192.168.29.32"), code=previous)
+        self.restart_with(store)
+        self.assertEqual(self.control("view")["code"], previous)
+        store.save.assert_called_once()
