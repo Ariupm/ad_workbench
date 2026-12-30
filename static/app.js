@@ -264,8 +264,7 @@ async function analyze(c){
  const {profile_id,portfolio_id,campaign_id}=c;
  try{
    const j=await api('analyze',{profile_id,portfolio_id,campaign_id,start,end});
-   lastJob=c;lastJobId=j.id;
-   if(v===seq)location.hash='job/'+j.id
+   if(v===seq){lastJob=c;lastJobId=j.id;location.hash='job/'+j.id}
  }finally{busy=false}
 }
 async function waitJob(id){
@@ -277,7 +276,7 @@ async function waitJob(id){
    if(job.status==='failed'){
       main.innerHTML=`<section class="panel">${empty(job.message,btn('home','返回组合','back')+(lastJobId===id&&lastJob?btn('rerun','重新分析','reload','primary'):''))}</section>`;return
    }
-   main.innerHTML=`<section class="panel job"><i class="spin"></i><h2>搜索词分析中</h2><div class="muted">${esc(job.message)}</div><div class="steps">${['核对活动','获取搜索词','汇总指标','Codex 研判','生成报告'].map((s,i)=>`<span class="${i<job.step?'done':''}">${s}</span>`).join('')}</div>${btn('home','后台运行，返回组合','back')}<p class="muted">综合判断可能需要几分钟，离开后可在「分析记录」查看进度。</p></section>`;
+   main.innerHTML=`<section class="panel job"><i class="spin"></i><h2>${job.step===0?'等待分析':'搜索词分析中'}</h2><div class="muted">${esc(job.message)}</div><div class="steps">${['核对活动','获取搜索词','汇总指标','Codex 研判','生成报告'].map((s,i)=>`<span class="${i<job.step?'done':''}">${s}</span>`).join('')}</div>${btn('home','后台运行，返回组合','back')}<p class="muted">综合判断可能需要几分钟，离开后可在「分析记录」查看进度。</p></section>`;
    await new Promise(r=>setTimeout(r,1000))
  }
 }
@@ -884,7 +883,7 @@ async function navigate(){
  }else if(route==='history'){
    const a=await api('history');if(v!==seq)return;recent=a.items;running=a.running;historyQ='';histPage=1;
    main.innerHTML=heading('分析记录','本机保存的最近 300 份报告，可按活动追溯和导出。',btn('refresh','刷新','reload'))+
-   running.map(j=>`<div class="notice"><i class="spin"></i>活动 ${esc(j.campaign_id)}　${esc(j.message)}${btn('job','查看进度','','link',j.id)}</div>`).join('')+
+   running.map(j=>`<div class="notice"><i class="spin"></i>活动 ${esc(j.campaign_id)}　${esc(j.period)}　${esc(j.message)}${btn('job','查看进度','','link',j.id)}</div>`).join('')+
    `<section class="panel"><div class="toolbar"><h2>全部报告 <small>${recent.length}</small></h2>${search('histQ','搜索组合、活动或 ID','')}</div><div id="histRows"></div></section>`;
    listHistory()
  }else{
@@ -909,7 +908,7 @@ async function action(b){
  }
  if(a==='analyze')await analyze(children.get(active).items.find(o=>o.campaign_id===v));
  if(a==='reloadC')await showCampaigns(true);
- if(a==='rerun')await analyze(lastJob);
+ if(a==='rerun')await analyze(route==='report'?report.campaign:lastJob);
  if(a==='market'){filters.market=v;filters.shop='';active='';rerenderHome()}
  if(a==='reset'){filters={q:'',market:'',shop:'',sort:'spend',desc:true};active='';rerenderHome()}
  if(a==='sort'){filters.desc=filters.sort===v?!filters.desc:v!=='name';filters.sort=v;showPorts()}

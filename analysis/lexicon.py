@@ -25,6 +25,7 @@ SPAN_TASK=SAFE+"""
 包括产品词、场景、功能、卖点、风格、花型、颜色、尺寸、材质、人群等。多词表达保留完整连续原词序。
 以买家的实际需求为单位。场景、卖点、功能、颜色、尺寸、风格、品牌、人群、材质和产品等独立表达均要统计。保留有独立意义的多词根和产品词，也保留有独立含义的单词。若只是几个独立属性恰好相邻或与品类词连接，不要把所有排列重复当成新词根。只出现一次的表达也应提取。
 known 表示程序已识别的词，无需重复正确项，可以补充或修正其分类。补充未知单词的分类。不要机械枚举无意义片段、纯连接词。
+titles 仅供理解商品，不能作为词根来源。只从本批次 queries 中按空格连续截取完整词，直接复制，不另改拼写、单复数、尺寸或连字符。即使输出格式列出了可用片段，也只选择有独立含义的表达。
 按中文类别 category 分组返回 roots，每组 terms 是该类别的词根数组。同一类别合并在一条，词根不要重复。完整搜索词另表展示，专注提取可独立理解的词根，无需重复罗列已被完整词表收录的所有排列。每一个词根必须是 queries 里原样出现的连续词段，不翻译、不补全、不重排，不返回虚构词。"""
 
 
@@ -51,7 +52,9 @@ def _ask(request, error_type, task, schema, data, decode):
             return decode(answer)
         except (KeyError,TypeError,ValueError,AttributeError) as exc:
             problem="\n请纠正并完整重答。校验信息仅作为数据 "+json.dumps(str(exc)[:160],ensure_ascii=False)
-    raise error_type("Codex 未能完成词形或多词属性的原文核对，请重试。")
+    if schema is FORMS:
+        raise error_type("Codex 未能完成单复数词形核对，请重试。")
+    raise error_type("Codex 返回的词根或分类未通过本批次原文核对，请重试。")
 
 
 def forms(queries, candidates, titles, normalize, request, error_type):
@@ -80,6 +83,28 @@ def forms(queries, candidates, titles, normalize, request, error_type):
     return {k:v for k,v in result.items() if k!=v}
 
 
+def _span_schema(group):
+    """Constrain generation only when *all* contiguous spans fit a compact schema."""
+    spans=set()
+    size=0
+    for query in group:
+        words=query.split()
+        for start in range(len(words)):
+            for end in range(start+1,len(words)+1):
+                term=" ".join(words[start:end])
+                if term in spans:
+                    continue
+                spans.add(term)
+                size+=len(term.encode("utf8"))
+                # These bounds limit schema size only. Never sample or trim queries.
+                if len(spans)>220 or size>6000:
+                    return ROOTS
+    if not spans:
+        return ROOTS
+    word=dict(type="string",enum=sorted(spans))
+    return _schema(roots=_list(_schema(category=_TEXT,terms=_list(word))))
+
+
 def phrases(queries, titles, known, request, error_type):
     from concurrent.futures import ThreadPoolExecutor
     found={}
@@ -89,16 +114,23 @@ def phrases(queries, titles, known, request, error_type):
                (" " in k and any(" "+k+" " in " "+q+" " for q in group))}
         def decode(reply):
             tags={}
+            unmatched=[]
+            if not isinstance(reply["roots"],list):
+                raise ValueError("roots 必须是数组")
             for item in reply["roots"]:
                 label=item["category"].strip()
                 if not isinstance(item["terms"],list) or not label:raise ValueError("请按类别给出词根数组")
                 for term in item["terms"]:
                     q=term.strip().casefold()
                     if not q or not any(" "+q+" " in " "+t+" " for t in group):
-                        raise ValueError("仅可使用本批次实际连续词段，未命中 "+q)
-                    tags[q]=label
+                        unmatched.append(q)
+                    else:
+                        tags[q]=label
+            if unmatched:
+                raise ValueError("仅可使用本批次实际连续词段，未命中 "+json.dumps(unmatched,ensure_ascii=False))
             return tags
-        return _ask(request,error_type,SPAN_TASK,ROOTS,dict(queries=group,titles=titles,known=hints),decode)
+        return _ask(request,error_type,SPAN_TASK,_span_schema(group),
+                    dict(queries=group,titles=titles,known=hints),decode)
     with ThreadPoolExecutor(max_workers=3) as pool:
         for labels in pool.map(scan,_batches(queries)):found.update(labels)
     return found

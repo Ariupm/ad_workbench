@@ -299,6 +299,7 @@ FROM prod p LEFT JOIN LATERAL (
 
 def run(jobid,selected,period):
     try:
+        update(jobid,1,'核实广告组合和活动归属')
         port=find_port(selected.profile_id,selected.portfolio_id,period)
         candidates=campaigns(port,period,refresh=True)
         if candidates.get('stale'):invalid(503,'活动目录已过期，请刷新目录后重试。')
@@ -409,7 +410,7 @@ def analyze(sel:Selection):
             if job['status']!='running' and time.time()-job['at']>3600:del jobmap[jid]
         if sum(j['status']=='running' for j in jobmap.values())>=8:invalid(429,'分析任务较多，请稍后再试。')
         jid=uuid.uuid4().hex
-        jobmap[jid]=dict(key=key,status='running',step=1,at=time.time(),message='核实广告组合和活动归属')
+        jobmap[jid]=dict(key=key,status='running',step=0,at=time.time(),message='任务已接收，正在排队等待分析')
         pool.submit(run,jid,sel,period)
         return dict(id=jid)
 @app.get('/api/jobs/{jid}')
