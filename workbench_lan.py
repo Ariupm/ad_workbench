@@ -1,10 +1,14 @@
 """One local service, with optional code-protected access on a pinned office IPv4 address."""
 import ipaddress
 import json
+import os
 import secrets
 import socket
+import tempfile
 import time
 from contextlib import ExitStack
+from pathlib import Path
+
 from fastapi.responses import FileResponse, JSONResponse
 
 from lan_code import LanCodeStore, new_code
@@ -17,6 +21,35 @@ def fail(code, reason):
     return JSONResponse({'detail': reason}, status_code=code)
 
 
+class AnalysisPolicy:
+    """Local operator's choice, independent of invitation codes and sessions."""
+
+    def __init__(self, state):
+        self.path = Path(state) / 'lan-policy.json'
+
+    def load(self):
+        try:
+            saved = json.loads(self.path.read_text('utf-8-sig'))
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, RecursionError):
+            print('无法读取 data/lan-policy.json，远程分析已关闭。请在本机局域网面板重新设置。', flush=True)
+            return False
+        return isinstance(saved, dict) and saved.get('allowAnalysis') is True
+
+    def save(self, enabled):
+        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as f:
+            stage = Path(f.name)
+        try:
+            with stage.open('w', encoding='utf-8') as f:
+                json.dump({'allowAnalysis': enabled}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(stage, self.path)
+        finally:
+            stage.unlink(missing_ok=True)
+
+
 class LanGateway:
     def __init__(self, port):
         self.port = port
@@ -26,8 +59,9 @@ class LanGateway:
         self.sessions = {}
         self.code = None
         self.store = None
+        self.policy = None
 
-    def configure(self, address, *, store=None):
+    def configure(self, address, *, store=None, policy=None):
         iface = ipaddress.IPv4Interface(address)
         private = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
         if (not any(iface.network.subnet_of(ipaddress.ip_network(s)) for s in private)
@@ -41,11 +75,12 @@ class LanGateway:
                 store.save(code)
         self.interface = iface
         self.store = store
+        self.policy = policy
+        self.allow_analysis = policy.load() if policy is not None else False
         self._activate(code)
 
     def _activate(self, code):
         self.code = code
-        self.allow_analysis = False
         self.sessions.clear()
         self.failures.clear()
 
@@ -165,7 +200,13 @@ class LanGateway:
                     except (OSError, ValueError):
                         return fail(503, '保存新访问码失败。原码仍可使用，请检查本机存储权限。')
                 elif command in ('enable','disable'):
-                    self.allow_analysis = command == 'enable'
+                    enabled = command == 'enable'
+                    if self.policy is not None:
+                        try:
+                            self.policy.save(enabled)
+                        except OSError:
+                            return fail(503, '保存远程分析权限失败，原设置未变。请检查本机存储权限。')
+                    self.allow_analysis = enabled
                 elif command != 'view':
                     return fail(400, '未识别的操作。')
                 return JSONResponse(dict(url=self.url, code=self.code, allowAnalysis=self.allow_analysis))
@@ -185,7 +226,7 @@ class LanGateway:
             if allow_lan and config.is_file():
                 try:
                     address = json.loads(config.read_text('utf-8-sig'))['address']
-                    self.configure(address, store=LanCodeStore(state))
+                    self.configure(address, store=LanCodeStore(state), policy=AnalysisPolicy(state))
                     listeners.append(listener(str(self.interface.ip)))
                 except (OSError,ValueError,KeyError,TypeError):
                     self.interface = None

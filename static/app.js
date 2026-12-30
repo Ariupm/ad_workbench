@@ -133,7 +133,8 @@ let lastTyping=0;
 document.addEventListener('input',()=>{lastTyping=Date.now()});
 
 function controls(){
- $('#secure').innerHTML=dbLabel()+`<span class="cap ${cfg.write?'can':''}">${ico('shield',16)}领星 · ${cfg.write?'写入已开启':'只读模式'}</span>`;
+ const access=cfg.remote?(cfg.canAnalyze?'可分析 · 广告只读':'广告只读'):(cfg.write?'领星 · 写入已开启':'领星 · 只读模式');
+ $('#secure').innerHTML=dbLabel()+`<span class="cap ${cfg.write?'can':''}">${ico('shield',16)}${access}</span>`;
  if(cfg.remote)$('#secure').innerHTML+=btn('lanLogout','退出登录','','lanbutton');
  else if(cfg.lanUrl)$('#secure').innerHTML+=btn('lanPanel','局域网','','lanbutton');
  $('nav').innerHTML=navs.map(([id,name,s])=>`<a href="#${id}" class="${(route==='report'||route==='job'?'history':route)===id?'on':''}">${ico(s)}${name}</a>`).join('')
@@ -159,7 +160,7 @@ function modal(title,content){
  if(!dlg.open)dlg.showModal()
 }
 async function lanPanel(action='view'){
- if(action==='rotate'&&!confirm('更换访问码会让所有局域网设备立即退出，并关闭远程分析。继续吗？'))return;
+ if(action==='rotate'&&!confirm('更换后，所有局域网用户都需要用新码重新登录。远程分析权限保持不变。继续吗？'))return;
  const data=await api('lan/access',{action});
  modal('局域网访问',`<div class="pad lanShare">
   <label>同一网段的访问地址<input id="lanAddress" readonly value="${esc(data.url)}"></label>
@@ -167,7 +168,7 @@ async function lanPanel(action='view'){
   <div class="actions">${btn('copyInvite','复制地址和访问码','copy','primary')}${btn('rotateCode','更换访问码','','sm')}</div>
   <p class="dbnote">仅向可信同事提供访问码。登录后可以查看广告数据、导出报告和预览否定范围，无法更改广告。访问码长期有效，仅在本机手动更换时改变。每次登录有效 8 小时，超时或服务重启后用原码重新登录。</p>
   <div class="dbrow"><b>允许局域网发起分析</b>${btn('lanPolicy',data.allowAnalysis?'关闭远程分析':'开启远程分析','','sm',data.allowAnalysis?'disable':'enable')}</div>
-  <p class="dbnote">当前${data.allowAnalysis?'已开启':'已关闭'}。开启后，已登录的同事可使用本机 Codex 额度分析活动，相关搜索词和指标将发送到评审服务。更改后请让对方刷新页面。</p>
+  <p class="dbnote">当前${data.allowAnalysis?'已开启':'已关闭'}。开启后，所有已登录用户都能发起分析。分析会将相关搜索词和指标发送到评审服务，使用本机 Codex 额度。重启或换码后保留设置。更改后请让同事刷新页面。</p>
   <div class="lanFoot">HTTP 连接未加密，仅适合可信局域网。请勿将地址转发到公网。</div>
  </div>`);
  for(const field of dlg.querySelectorAll('input[readonly]'))field.addEventListener('click',()=>field.select());
@@ -254,7 +255,7 @@ function showCampRows(){
  const a=childState.get(active),rs=children.get(active);
  const items=rs.items.filter(c=>(!a.type||c.type===a.type)&&(!a.state||c.state===a.state)&&matches(a.q,c.name,c.campaign_id))
  .sort((a,b)=>Number(b.state==='enabled')-Number(a.state==='enabled')||bySpend(a,b));
- $('#campRows').innerHTML=!items.length?empty('没有符合条件的广告活动'):pages(items,a.page,12,'cpage',chunk=>table(['活动名称 / ID','类型','状态','点击','花费','订单','CPA','ACOS','操作'],chunk.map(c=>`<tr><td><div class="campname">${esc(c.name)}</div><div class="meta">${esc(c.campaign_id)}</div></td><td><small>${esc(c.type.toUpperCase())}</small></td><td>${badge(c.state)}<div class="meta">${c.pending_db?'领星 · 待入库':esc(c.state_source||'领星')}</div></td>${metricCols(c)}<td>${c.supports_terms?cfg.canAnalyze===false?'<span class="muted">本机可分析</span>':btn('analyze','搜索词分析','spark','soft sm',c.campaign_id,rs.stale||c.source_stale):'<span class="muted">暂无搜索词接口</span>'}</td></tr>`).join(''),'campaignTable'))
+ $('#campRows').innerHTML=!items.length?empty('没有符合条件的广告活动'):pages(items,a.page,12,'cpage',chunk=>table(['活动名称 / ID','类型','状态','点击','花费','订单','CPA','ACOS','操作'],chunk.map(c=>`<tr><td><div class="campname">${esc(c.name)}</div><div class="meta">${esc(c.campaign_id)}</div></td><td><small>${esc(c.type.toUpperCase())}</small></td><td>${badge(c.state)}<div class="meta">${c.pending_db?'领星 · 待入库':esc(c.state_source||'领星')}</div></td>${metricCols(c)}<td>${c.supports_terms?cfg.canAnalyze===false?'<span class="muted">远程分析未开启</span>':btn('analyze','搜索词分析','spark','soft sm',c.campaign_id,rs.stale||c.source_stale):'<span class="muted">暂无搜索词接口</span>'}</td></tr>`).join(''),'campaignTable'))
 }
 
 async function analyze(c){
@@ -616,7 +617,7 @@ const ruleGuide=[
  ['operation','否定操作与局域网权限','生成报告、预览和复制都不会提交广告变更。',[
    ...originalV10Guide.find(item=>item[0]==='operation')[3],
    ['局域网访问','在部署电脑打开「局域网」面板取得地址和固定访问码。只有手动更换时原码才失效。登录后可查看规则与报告、导出词表、预览否定范围。局域网不能提交否定或核验回执。'],
-   ['远程分析','由部署电脑单独开启，默认关闭。开启后会使用部署电脑的 Codex 额度。更换访问码会退出所有局域网会话并关闭远程分析。']
+   ['远程分析','部署电脑开启远程分析后，所有已登录用户都能在广告活动中点击「搜索词分析」，也能在报告中点击「重新分析」。分析共用部署电脑的 Codex 额度。重启或换码后需要重新登录，分析权限保持不变。']
  ]]
 ];
 function guideBody(item){

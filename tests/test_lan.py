@@ -1,5 +1,6 @@
 """Offline ASGI checks. Database, console, browser peers and ad services are isolated."""
 import importlib.util
+import json
 import shutil
 import sys
 import tempfile
@@ -183,7 +184,7 @@ class TestLan(unittest.TestCase):
             self.assertEqual(self.remote.post("/api/lan/logout", json={}).status_code, 200)
             self.assertEqual(replay.get("/api/settings").status_code, 401)
 
-    def test_rotation_is_local_only_and_revokes_all_sessions_and_analysis(self):
+    def test_rotation_is_local_only_and_revokes_sessions_but_keeps_analysis(self):
         self.login()
         second = self.browser("192.168.29.32")
         self.login(second)
@@ -193,7 +194,7 @@ class TestLan(unittest.TestCase):
             self.assertEqual(self.remote.post("/api/lan/access", json={"action": action}).status_code, 403)
         changed = self.control("rotate")
         self.assertNotEqual(changed["code"], old)
-        self.assertFalse(changed["allowAnalysis"])
+        self.assertTrue(changed["allowAnalysis"])
         for client in (self.remote, second):
             self.assertEqual(client.get("/api/history").status_code, 401)
         self.assertEqual(self.remote.post("/api/lan/login", json={"code": old}).status_code, 401)
@@ -241,10 +242,10 @@ class TestLan(unittest.TestCase):
         store.save.side_effect = save
         return store
 
-    def restart_with(self, store):
-        # A new gateway has process-local sessions. Only the simulated store survives.
+    def restart_with(self, store, policy=None):
+        # A new gateway has process-local sessions and reloads the supplied stores.
         gateway = workbench_lan.LanGateway(self.site.PORT)
-        gateway.configure(self.server_ip + "/24", store=store)
+        gateway.configure(self.server_ip + "/24", store=store, policy=policy)
         self.site.lan = self.gateway = gateway
 
     def test_first_start_saves_once_restart_reuses_code_but_not_session(self):
@@ -316,3 +317,81 @@ class TestLan(unittest.TestCase):
         self.restart_with(store)
         self.assertEqual(self.control("view")["code"], previous)
         store.save.assert_called_once()
+
+    def test_analysis_setting_survives_rotation_and_restart_in_both_states(self):
+        state = self.site.STATE
+        store = self.memory_store()
+        self.restart_with(store, workbench_lan.AnalysisPolicy(state))
+        self.assertFalse(self.control("view")["allowAnalysis"])
+        for action, expected in (("enable", True), ("disable", False)):
+            with self.subTest(action=action):
+                self.assertIs(self.control(action)["allowAnalysis"], expected)
+                saved = json.loads((state / "lan-policy.json").read_text(encoding="utf-8-sig"))
+                self.assertIs(saved["allowAnalysis"], expected)
+                self.login()
+                changed = self.control("rotate")
+                self.assertIs(changed["allowAnalysis"], expected)
+                self.assertEqual(self.remote.get("/api/settings").status_code, 401)
+                self.restart_with(store, workbench_lan.AnalysisPolicy(state))
+                self.assertIs(self.control("view")["allowAnalysis"], expected)
+                self.login(code=changed["code"])
+                self.assertIs(self.remote.get("/api/settings").json()["canAnalyze"], expected)
+
+    def test_policy_accepts_only_explicit_boolean_true(self):
+        policy = workbench_lan.AnalysisPolicy(self.site.STATE)
+        path = self.site.STATE / "lan-policy.json"
+        self.assertIs(policy.load(), False)
+        for raw in (b"{", b"\xff", b"[]", b"null", b"true", b"{}", b'{"allowAnalysis":false}',
+                    b'{"allowAnalysis":1}', b'{"allowAnalysis":"true"}', b'{"allowAnalysis":[true]}'):
+            with self.subTest(raw=raw):
+                path.write_bytes(raw)
+                self.assertIs(policy.load(), False)
+        path.write_text('{"allowAnalysis":true}', encoding="utf8")
+        self.assertIs(policy.load(), True)
+
+    def test_failed_policy_write_keeps_previous_permission_and_session(self):
+        store = self.memory_store()
+        for before, action in ((False, "enable"), (True, "disable")):
+            with self.subTest(before=before):
+                policy = workbench_lan.AnalysisPolicy(self.site.STATE)
+                policy.save(before)
+                self.restart_with(store, policy)
+                self.login()
+                session = self.remote.headers["x-console-key"]
+                before_files = set(self.site.STATE.iterdir())
+                with patch.object(workbench_lan.os, "replace", side_effect=OSError("simulated write failure")):
+                    result = self.local.post("/api/lan/access", json={"action": action})
+                self.assertEqual(result.status_code, 503)
+                self.assertEqual(set(self.site.STATE.iterdir()), before_files)
+                self.assertIs(self.control("view")["allowAnalysis"], before)
+                self.assertIs(workbench_lan.AnalysisPolicy(self.site.STATE).load(), before)
+                settings = self.remote.get("/api/settings").json()
+                self.assertEqual(settings["token"], session)
+                self.assertIs(settings["canAnalyze"], before)
+                started = self.remote.post("/api/analyze", json=self.selection)
+                self.assertEqual(started.status_code, 200 if before else 403)
+        self.submit.assert_called_once()
+
+    def test_analysis_is_shared_by_logged_in_peers_but_management_stays_local(self):
+        self.login()
+        self.control("enable")
+        second = self.browser("192.168.29.32")
+        self.assertEqual(second.post("/api/analyze", json=self.selection).status_code, 401)
+        self.login(second)
+        self.assertNotEqual(self.remote.headers["x-console-key"], second.headers["x-console-key"])
+        for client, campaign_id in ((self.remote, "33"), (second, "34")):
+            settings = client.get("/api/settings").json()
+            self.assertTrue(settings["canAnalyze"])
+            self.assertFalse(settings["write"])
+            for action in ("view", "rotate", "enable", "disable"):
+                self.assertEqual(client.post("/api/lan/access", json={"action": action}).status_code, 403)
+            selection = dict(self.selection, campaign_id=campaign_id)
+            result = client.post("/api/analyze", json=selection)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(self.submit.call_args.args[1], result.json()["id"])
+        self.assertEqual(self.submit.call_count, 2)
+        self.control("disable")
+        for client in (self.remote, second):
+            self.assertFalse(client.get("/api/settings").json()["canAnalyze"])
+            self.assertEqual(client.post("/api/analyze", json=self.selection).status_code, 403)
+        self.assertEqual(self.submit.call_count, 2)
