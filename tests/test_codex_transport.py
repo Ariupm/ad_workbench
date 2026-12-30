@@ -1,10 +1,12 @@
 """Exercise the shared CLI transport without invoking a model or using seller data."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +25,7 @@ class CodexTransportTests(unittest.TestCase):
     def setUp(self):
         self.resolve = patch("shutil.which", return_value="cli").start()
         self.proc = patch("subprocess.run").start()
+        self.sleep = patch("time.sleep").start()
         self.addCleanup(patch.stopall)
         self.proc.side_effect = self.process
         self.answer = '{"action":"保留"}'
@@ -78,7 +81,7 @@ class CodexTransportTests(unittest.TestCase):
 
     def test_cli_failures_do_not_disclose_user_data(self):
         self.status = 1
-        for error, label in ((b"401 Unauthorized","登录"), (b"rate limit","额度"),
+        for error, label in ((b"401 Unauthorized","登录"), (b"rate limit","频率"),
                              (b"invalid schema","结构"), (b"context window","容量"),
                              (b"unknown feature","参数"), (b"dns error","连接"),
                              (b"failure","未完成")):
@@ -87,6 +90,126 @@ class CodexTransportTests(unittest.TestCase):
                 with self.assertRaisesRegex(ReviewError, label) as e:
                     request(PROMPT, SCHEMA)
                 self.assertNotIn("USER-CONTENT", str(e.exception))
+
+        self.sleep.assert_not_called()
+
+    def test_transient_error_retries_once_after_releasing_both_slots(self):
+        attempts = []
+
+        def run(argv, **opts):
+            attempts.append(opts["cwd"])
+            self.status = 1 if len(attempts) == 1 else 0
+            self.stderr = b"HTTP 429" if self.status else b""
+            self.answer = '{"action":"discard"}' if self.status else '{"action":"approve"}'
+            return self.process(argv, **opts)
+
+        def backoff(seconds):
+            self.assertGreaterEqual(seconds, 10)
+            self.assertFalse(Path(attempts[0]).exists())
+            slots = request.__globals__["_CLI_SLOTS"]
+            for _ in range(2):
+                self.assertTrue(slots.acquire(blocking=False))
+            slots.release()
+            slots.release()
+
+        self.sleep.side_effect = backoff
+        self.proc.side_effect = run
+        self.assertEqual(request(PROMPT, SCHEMA), {"action":"approve"})
+        self.assertEqual(len(set(attempts)), 2)
+        self.sleep.assert_called_once()
+
+    def test_definite_throttles_stop_after_one_retry_and_report_no_content(self):
+        for err, event in (
+                (b"HTTP/1.1 429", None),
+                (b"unexpected status 429:", None),
+                (b"Too Many Requests", None),
+                (b"", {"type":"turn.failed", "error":{"code":"rate_limit_exceeded"}}),
+                (b"", {"type":"error", "status_code":429})):
+            with self.subTest(err=err, event=event):
+                self.proc.reset_mock()
+                self.sleep.reset_mock()
+                self.status = 0 if event else 1
+                self.stderr = err + b" USER-CONTENT"
+                self.stream = json.dumps(event).encode() if event else b""
+                with self.assertRaisesRegex(ReviewError, "频率") as error:
+                    request(PROMPT, SCHEMA)
+                self.assertNotIn("USER-CONTENT", str(error.exception))
+                self.assertEqual(self.proc.call_count, 2)
+                self.sleep.assert_called_once()
+                self.assertGreaterEqual(self.sleep.call_args.args[0], 10)
+
+    def test_usage_and_quota_failures_are_not_retried_even_with_429(self):
+        self.status = 1
+        for phrase in ("usage limit", "usage_limit_reached", "insufficient_quota",
+                       "quota exhausted", "exceeded your current quota"):
+            with self.subTest(phrase=phrase):
+                self.proc.reset_mock()
+                self.stderr = b"HTTP 429 Too Many Requests"
+                self.stream = json.dumps({"type":"turn.failed",
+                                          "error":{"message":phrase + " USER-CONTENT"}}).encode()
+                with self.assertRaisesRegex(ReviewError, "额度") as error:
+                    request(PROMPT, SCHEMA)
+                self.assertNotIn("USER-CONTENT", str(error.exception))
+                self.proc.assert_called_once()
+                self.sleep.assert_not_called()
+
+    def test_normal_output_and_unrelated_numbers_are_not_throttle_signals(self):
+        content = "HTTP 429 too many requests rate_limit_exceeded"
+        self.stream = json.dumps({"type":"item.completed",
+                                  "item":{"type":"agent_message", "text":content}}).encode()
+        self.answer = json.dumps({"action":content})
+        self.stderr = b"HTTP 429"
+        self.assertEqual(request(PROMPT, SCHEMA), {"action":content})
+        self.proc.assert_called_once()
+        self.status = 1
+        for err in (b"429 entries", b"HTTP 4290", b"item_id: 429", b"unknown failure"):
+            with self.subTest(err=err):
+                self.proc.reset_mock()
+                self.stderr = err
+                with self.assertRaisesRegex(ReviewError, "未完成"):
+                    request(PROMPT, SCHEMA)
+                self.proc.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_all_review_threads_share_two_cli_slots(self):
+        ready = threading.Barrier(5, timeout=5)
+        release = threading.Event()
+        entered = threading.Condition()
+        active = set()
+        peak = 0
+
+        def run(argv, **opts):
+            nonlocal peak
+            with entered:
+                active.add(opts["cwd"])
+                peak = max(peak, len(active))
+                entered.notify_all()
+            try:
+                self.assertTrue(release.wait(timeout=10))
+                return self.process(argv, **opts)
+            finally:
+                with entered:
+                    active.remove(opts["cwd"])
+
+        def caller():
+            ready.wait()
+            return request(PROMPT, SCHEMA)
+
+        self.proc.side_effect = run
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            calls = [pool.submit(caller) for _ in range(4)]
+            try:
+                ready.wait()
+                with entered:
+                    self.assertTrue(entered.wait_for(lambda: len(active) >= 2, timeout=5))
+                    self.assertEqual(len(active), 2)
+                    self.assertFalse(request.__globals__["_CLI_SLOTS"].acquire(blocking=False))
+            finally:
+                release.set()
+            for future in calls:
+                self.assertEqual(future.result(timeout=5), {"action":"保留"})
+        self.assertEqual(peak, 2)
+        self.assertEqual(self.proc.call_count, 4)
 
     def test_external_action_event_rejects_even_valid_answer(self):
         for tool in ("command_execution", "mcp_tool_call", "web_search", "file_change"):

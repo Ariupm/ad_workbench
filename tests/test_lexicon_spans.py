@@ -73,3 +73,49 @@ class TestSpans(unittest.TestCase):
             results = list(pool.map(single, ("taupe", "mint")))
         self.assertEqual(results, [{"taupe": "属性"}, {"mint": "属性"}])
         self.assertNotIn("enum", items(lex["ROOTS"]))
+
+
+class TestReviewSchema(unittest.TestCase):
+    def setUp(self):
+        self.judge = runpy.run_path(str(Path(__file__).resolve().parents[1] / "analysis" / "judgement.py"))
+        self.bound = self.judge["_observed_schema"]
+        self.observed = {"mint", "rug", "mint rug"}
+
+    def test_first_pass_limits_term_lists_without_leaking_into_next_job(self):
+        template = self.judge["DISCOVER"]
+        schema = self.bound(template, self.observed, ["mint rug"])
+        self.assertEqual(set(schema["$defs"]["observed"]["enum"]), self.observed)
+        fields = schema["properties"]
+        self.assertEqual(set(fields["core"]["enum"]), self.observed | {""})
+        for key in ("compare", "attributes", "phrase"):
+            self.assertEqual(fields[key]["items"], {"$ref": "#/$defs/observed"})
+        self.assertEqual(fields["exact"]["items"]["enum"], ["mint rug"])
+        other = self.bound(template, {"yellow"}, [])
+        self.assertEqual(other["$defs"]["observed"]["enum"], ["yellow"])
+        self.assertNotIn("$defs", template)
+        self.assertNotIn("enum", template["properties"]["core"])
+
+    def test_last_pass_does_not_restrict_explanations_or_change_eligibility(self):
+        template = self.judge["FINAL"]
+        schema = self.bound(template, self.observed, ["mint rug"])
+        fields = schema["properties"]
+        exact = fields["exactReview"]["items"]["properties"]
+        self.assertEqual(exact["term"]["enum"], ["mint rug"])
+        self.assertEqual(exact["status"]["enum"], ["selected", "excluded"])
+        self.assertEqual(exact["reason"], {"type": "string"})
+        phrase = fields["phrase"]["items"]["properties"]
+        self.assertEqual(phrase["term"]["$ref"], "#/$defs/observed")
+        self.assertEqual(phrase["reason"], {"type": "string"})
+        self.assertIs(self.bound(template, {str(i) for i in range(250)}, []), template)
+
+    def test_comparison_with_appended_explanation_is_still_rejected(self):
+        import engine
+        from test_engine import CAMPAIGN, DRAFT, PERIOD, record
+        def fake(prompt, schema):
+            if schema["required"] == ["roots"]:
+                return {"roots": []}
+            self.assertIn("compare", schema["properties"])
+            self.assertNotIn("mint 5 clicks", schema["$defs"]["observed"]["enum"])
+            return dict(DRAFT, compare=["mint 5 clicks"])
+        with self.assertRaisesRegex(engine.ReviewError, "词根未在明细出现"):
+            engine.analyze(CAMPAIGN, [record("mint rug", 5, 3)], PERIOD, reviewer=fake)

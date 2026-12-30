@@ -3,13 +3,24 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
+
+
+# Shared by all jobs and nested review pools loaded by the service.
+_CLI_SLOTS = threading.BoundedSemaphore(2)
 
 
 class ReviewError(RuntimeError):
     """Public message, deliberately never the CLI logs, prompt, or model output."""
+
+
+class _TransientLimit(ReviewError):
+    """Only explicit short-term throttles can trigger a second attempt."""
 
 
 # Keep the user's ChatGPT login via their home directory. Do not inherit
@@ -36,27 +47,36 @@ def _timeout():
     raise ReviewError("AMAZON_ADS_CODEX_TIMEOUT 应为正数，单位为秒。")
 
 
-def _failure(result):
-    # --json uses JSONL for events. Only use the text for classification.
-    diagnostic = (result.stderr + b"\n" + result.stdout).lower()
+def _failure(stderr, errors):
+    # Classify failed calls only. Normal --json events may contain literal search
+    # terms or model output, so never scan them for API errors or show raw logs.
+    diagnostic = b"\n".join([stderr, *errors]).lower()
     def mentions(*keys):
         return any(key in diagnostic for key in keys)
     if mentions(b"not logged in", b"please login", b"please log in", b"unauthorized",
                 b"401 ", b"refresh_token", b"authentication failed", b"sign in again"):
-        return "Codex 登录不可用。请在运行分析的本机账户下重新执行 codex login。"
-    if mentions(b"usage limit", b"rate limit", b"quota", b"429 "):
-        return "Codex 当前额度或调用频率受限，请稍后重试。"
+        return ReviewError("Codex 登录不可用。请在运行分析的本机账户下重新执行 codex login。")
+    signal = diagnostic.replace(b"_", b" ").replace(b"-", b" ")
+    # A depleted quota may itself be reported as HTTP 429.
+    if re.search(rb"\b(?:usage limit|insufficient quota|quota (?:exhausted|exceeded)|"
+                 rb"exceeded (?:your )?(?:current )?quota|out of credits)\b", signal):
+        return ReviewError("Codex 可用额度已用尽，请在额度恢复后重新分析。")
     if mentions(b"invalid schema", b"invalid_json_schema", b"invalid response_format"):
-        return "Codex 未接受本次输出结构，请检查分析模块与 CLI 的兼容性。"
+        return ReviewError("Codex 未接受本次输出结构，请检查分析模块与 CLI 的兼容性。")
     if mentions(b"context_length_exceeded", b"context window", b"context length",
                 b"too many input tokens", b"prompt is too long"):
-        return "本次数据超出 Codex 的上下文容量，未截断数据或生成部分结论。"
+        return ReviewError("本次数据超出 Codex 的上下文容量，未截断数据或生成部分结论。")
     if mentions(b"unknown feature", b"unexpected argument", b"unrecognized subcommand"):
-        return "本机 Codex CLI 不支持所需的只读分析参数，请检查 CLI 版本。"
+        return ReviewError("本机 Codex CLI 不支持所需的只读分析参数，请检查 CLI 版本。")
+    if re.search(rb"\b(?:too many requests|rate limit exceeded)\b|"
+                 rb'\b(?:http(?:/\d(?:\.\d+)?)?(?: error)?|status(?: code)?)["\s:=]+429\b', signal):
+        return _TransientLimit("Codex 临时调用频率受限，已等待并重试一次，请稍后重新分析。")
+    if b"rate limit" in signal:
+        return ReviewError("Codex 调用频率受限，请稍后重新分析。")
     if mentions(b"network", b"connection", b"connect error", b"timed out", b"stream disconnected",
                 b"dns error", b"error sending request", b"service unavailable"):
-        return "Codex 服务连接失败，请检查网络并重试。"
-    return "Codex 未完成综合判断，请检查本机 Codex CLI 登录状态及服务可用性。"
+        return ReviewError("Codex 服务连接失败，请检查网络并重试。")
+    return ReviewError("Codex 未完成综合判断，请检查本机 Codex CLI 登录状态及服务可用性。")
 
 
 def _cli_command(*, windows=None):
@@ -80,6 +100,15 @@ def _cli_command(*, windows=None):
 
 def request(prompt: str, schema: dict) -> dict:
     """Use an ephemeral, read-only CLI in a unique directory for each request."""
+    try:
+        return _run_once(prompt, schema)
+    except _TransientLimit:
+        time.sleep(12)
+    # Start clean: do not reuse any reply file left by the failed invocation.
+    return _run_once(prompt, schema)
+
+
+def _run_once(prompt, schema):
     cli = _cli_command()
     if not cli:
         raise ReviewError("未找到本机 Codex CLI，请确认已安装且可从 PATH 启动。")
@@ -97,23 +126,31 @@ def request(prompt: str, schema: dict) -> dict:
             for feature in _DISABLED:
                 args.extend(["--disable", feature])
             args.extend(["--output-schema", str(spec), "--output-last-message", str(reply), "-"])
-            result = subprocess.run(
-                args, input=prompt.encode("utf-8"), cwd=folder, env=env, timeout=timeout,
-                capture_output=True, shell=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            if result.returncode or not reply.is_file():
-                raise ReviewError(_failure(result))
-            # A successful model turn must contain only an answer, never tool work.
+            payload = prompt.encode("utf-8")
+            with _CLI_SLOTS:
+                result = subprocess.run(
+                    args, input=payload, cwd=folder, env=env, timeout=timeout,
+                    capture_output=True, shell=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            errors = []
             for line in result.stdout.splitlines():
-                if line.lstrip().startswith(b"{"):
+                if not line.lstrip().startswith(b"{"):
+                    continue
+                try:
                     event = json.loads(line)
-                    if event.get("type") in ("turn.failed", "error"):
-                        raise ReviewError(_failure(result))
-                    if event.get("item", {}).get("type") in (
-                        "command_execution", "mcp_tool_call", "file_change", "web_search",
-                        "collab_tool_call", "dynamic_tool_call",
-                    ):
-                        raise ReviewError("Codex 返回了外部操作记录，已停止分析。")
+                except ValueError:
+                    if result.returncode:
+                        continue
+                    raise
+                if event.get("type") in ("turn.failed", "error"):
+                    errors.append(line)
+                if event.get("item", {}).get("type") in (
+                    "command_execution", "mcp_tool_call", "file_change", "web_search",
+                    "collab_tool_call", "dynamic_tool_call",
+                ):
+                    raise ReviewError("Codex 返回了外部操作记录，已停止分析。")
+            if result.returncode or errors or not reply.is_file():
+                raise _failure(result.stderr, errors)
             data = json.loads(reply.read_text("utf-8-sig"))
             if not isinstance(data, dict) or not all(k in data for k in schema.get("required", ())):
                 raise ReviewError("Codex 返回的判断字段不完整，请重试。")

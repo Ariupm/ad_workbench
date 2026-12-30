@@ -50,10 +50,10 @@ RULES = """你是亚马逊广告搜索词分析员。只按以下已确认的运
 不要重复建议已否定词或被词组覆盖的精否。生成的拓词将核对实际低效词、产品适用性和最终否定范围。已精准否定一个完整词，不代表所有包含它的长尾都已否。仅分析建议，不作出价、架构、产品诊断或广告写入。
 复用输入规范词面，词根必须是实际搜索词的连续完整词段。词根表是提示，任意实际多词词根都允许，词根未预列时可在 roots 提出。
 指标数组在名称后依次为 覆盖完整词数、点击、花费、订单、销售额、CPA、ACoS百分数、CVR百分数、直接订单。null 表示未知或分母为零。"""
-FIRST = """第一轮只做候选与复算范围。识别真实重要的多词属性、场景、颜色等词根，在 roots 补全或纠正分类（无需重复已知的正确分类）。
+FIRST = """第一轮只做候选与复算范围。core 和 roots[].term、phrase、compare、attributes 中的每一项只能是单个原文词根，exact 的每一项只能是零单完整词。禁止在这些字段附带指标、比较结论、标点注释、理由或序号。比较多个词时分别列成数组元素。识别真实重要的多词属性、场景、颜色等词根，在 roots 补全或纠正分类（无需重复已知的正确分类）。
 core 给出拟用核心词。phrase 与 exact 给出初步拟否的词组和零单完整词。compare 列出还应复核的宽根、更具体短语、边界根与可能交叉的低效词根。
 attributes 只给有数据依据的独立属性候选，包括有疑问的合格词。为第二轮保留充分证据。未知核心写空字符串。所有清单均可为空。"""
-LAST = """第二轮独立作最终判断，第一轮为草案，可以增删。
+LAST = """第二轮独立作最终判断，第一轮为草案，可以增删。core 和每个 term 只写原始词面，指标和说明只写在理由或 notes 中。
 exactReview 必须逐一复核 exactEligible 的全部规范完整词，每个原样返回一次，无候选时返回空数组。逐词按完整词本身的实绩、点击样本与活动 CPA 判断，值得精否填 selected，证据不足填 excluded，每项 reason 用中文写明本词依据。不得漏答、增词、重复或只答入选词。即便拟加词组可能覆盖也照常独立评估，程序在确认词组有连续命中后再去重并记录覆盖理由。
 整根统计可能包含标点或连写变体。连续词组预览覆盖为零的根只作统计解释，不列入词组否定。previewCount 只用于核对连续覆盖，不代替整根判断。recheck 只含整根全量实绩 all 和实际成交词 converted。以整根实绩为准，说明成交影响，既不要求把宽根拆细，也不要求合并局部词。判断不能假设拟否定项已经生效。
 词组否定的单位是买家表达中有独立含义的词根，包括完整的多词属性。各类连续片段用于核对实绩。先辨认共同的需求，再看包含它的所有查询。不要把每个低效的属性加产品词片段、介词残句或词序都自动当作独立词根。短语若独立表达一种低效需求也可直接判断，不能只因长短取舍。若差的是个别完整词，按精准否定规则处理，不能把该词的消耗当成其他长尾同样差的证据。重点核对有意义的宽根与多词词根，说明其覆盖、CPA或零单消耗、误伤风险。不要替运营者声称已接受风险或已经执行。
@@ -63,6 +63,25 @@ core 和 coreReason 说明必要产品词的实际依据。只确定否定范围
 
 def _json(x):
     return json.dumps(x, ensure_ascii=False, allow_nan=False, separators=(",",":"))
+
+def _observed_schema(template, roots, exact):
+    """Constrain term fields, leaving decisions and reasons to the reviewer."""
+    if not roots or len(roots)>220 or sum(len(q.encode("utf8")) for q in roots)>6000:
+        # Keep the full input and normal source checks for large vocabularies.
+        return template
+    options=sorted(roots)
+    ref={"$ref":"#/$defs/observed"}
+    props=dict(template["properties"])
+    props.update(core=dict(type="string",enum=["",*options]),
+                 roots=many(obj(term=ref,category=STR)))
+    query=dict(type="string",enum=sorted(exact)) if exact else STR
+    if template is DISCOVER:
+        props.update(phrase=many(ref),compare=many(ref),attributes=many(ref),exact=many(query))
+    else:
+        props.update(phrase=many(obj(term=ref,reason=STR)),
+                     exactReview=many(obj(term=query,status=EXACT_REVIEW["properties"]["status"],reason=STR)))
+    return {**template, "properties":props, "$defs":{"observed":dict(type="string",enum=options)}}
+
 
 def _check(x, schema):
     kind=schema["type"]
@@ -128,8 +147,11 @@ def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=N
         return list(dict.fromkeys(root(x) for x in values))
     def get_checked(instruction,payload,schema,convert):
         error=""
+        exact_terms=([q for q,m in terms.items() if not m["orders"]]
+                     if schema is DISCOVER else exact_eligible)
+        wire=_observed_schema(schema,roots,exact_terms)
         for _ in range(2):
-            result=request(RULES+"\n"+instruction+error+"\nDATA_JSON\n"+_json(payload),schema)
+            result=request(RULES+"\n"+instruction+error+"\nDATA_JSON\n"+_json(payload),wire)
             try:
                 _check(result,schema)
                 return convert(result)

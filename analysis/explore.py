@@ -84,7 +84,13 @@ def select_roots(stats,plan,titles,ask,progress):
             tiers[q]=row['tier']
         return selected,sources,tiers,reply['summary'].strip()
     if not data['rootData']:return {},{},{},'本期无可用词根数据。'
-    return ask(ROOT_TASK,data,FOCUS,decode)
+    schema=FOCUS
+    if len(candidates)<=220 and sum(len(q.encode("utf8")) for q in candidates)<=6000:
+        word=dict(type="string",enum=sorted(candidates))
+        schema=obj(frequency=many(obj(category=STR,terms=many(word))),
+                   sources=many(obj(term=word,reason=STR,tier=dict(type="string",enum=list(TIERS)))),
+                   summary=STR)
+    return ask(ROOT_TASK+"\n只在 summary 和 reason 中写分析。词根字段只复制 rootData 第一列的原文。",data,schema,decode)
 
 
 
