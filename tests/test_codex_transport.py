@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -111,4 +112,83 @@ class CodexTransportTests(unittest.TestCase):
             with patch.dict(os.environ, AMAZON_ADS_CODEX_TIMEOUT=value):
                 with self.assertRaisesRegex(ReviewError, "正数"):
                     request(PROMPT, SCHEMA)
+        self.proc.assert_not_called()
+
+
+class CliCommandTests(unittest.TestCase):
+    """Resolve synthetic PATH entries without shell commands or installed programs."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.native = root / "Native Apps" / "codex.exe"
+        self.shim = root / "npm tools" / "codex.cmd"
+        self.entry = self.shim.parent / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+        self.node = root / "Node Runtime" / "node.exe"
+        for path in (self.native, self.shim, self.node):
+            path.parent.mkdir(parents=True)
+            path.touch()
+        self.command = module["_cli_command"]
+        self.installed = {}
+        self.which = self.enterContext(patch("shutil.which", side_effect=self.installed.get))
+        self.proc = self.enterContext(patch("subprocess.run", side_effect=AssertionError("unexpected process")))
+
+    def install_npm(self):
+        self.entry.parent.mkdir(parents=True)
+        self.entry.touch()
+        self.installed.update({"codex.cmd": str(self.shim), "node.exe": str(self.node)})
+
+    def test_windows_prefers_native_executable_when_both_are_available(self):
+        self.install_npm()
+        self.installed["codex.exe"] = str(self.native)
+        self.assertEqual(self.command(windows=True), [str(self.native)])
+        self.assertEqual(self.which.call_args_list[0].args, ("codex.exe",))
+
+    def test_windows_npm_uses_two_absolute_arguments_and_no_shell(self):
+        self.install_npm()
+        prefix = [str(self.node), str(self.entry)]
+        self.assertEqual(self.command(windows=True), prefix)
+
+        def simulate(argv, **options):
+            self.assertEqual(argv[:3], [*prefix, "exec"])
+            self.assertNotIn(str(self.shim), argv)
+            self.assertIs(options["shell"], False)
+            self.assertEqual(options["input"], PROMPT.encode("utf8"))
+            reply = Path(argv[argv.index("--output-last-message") + 1])
+            reply.write_text('{"action":"保留"}', encoding="utf8")
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+        self.proc.side_effect = simulate
+        with patch.dict(request.__globals__, {"_cli_command": lambda: self.command(windows=True)}):
+            self.assertEqual(request(PROMPT, SCHEMA), {"action": "保留"})
+        self.proc.assert_called_once()
+
+    def test_windows_missing_node_or_launcher_never_runs_cmd(self):
+        self.install_npm()
+        for missing in ("node.exe", "codex.cmd"):
+            with self.subTest(missing=missing), patch.dict(self.installed):
+                del self.installed[missing]
+                self.assertEqual(self.command(windows=True), [])
+        self.proc.assert_not_called()
+
+    def test_windows_missing_entry_does_not_accept_cmd_alone(self):
+        self.installed.update({"codex.cmd": str(self.shim), "node.exe": str(self.node)})
+        self.assertEqual(self.command(windows=True), [])
+        self.entry.mkdir(parents=True)
+        self.assertEqual(self.command(windows=True), [])
+        self.proc.assert_not_called()
+
+    def test_non_windows_uses_only_codex(self):
+        self.install_npm()
+        self.installed["codex.exe"] = str(self.native)
+        self.assertEqual(self.command(windows=False), [])
+        self.installed["codex"] = "/opt/test cli/bin/codex"
+        self.assertEqual(self.command(windows=False), [self.installed["codex"]])
+        self.assertTrue(all(c.args == ("codex",) for c in self.which.call_args_list))
+
+    def test_missing_cli_returns_empty_for_both_platforms_and_host_default(self):
+        for platform in (True, False):
+            self.assertEqual(self.command(windows=platform), [])
+        self.which.reset_mock()
+        self.assertEqual(self.command(), [])
+        self.assertEqual(self.which.call_args_list[0].args, ("codex.exe" if os.name == "nt" else "codex",))
         self.proc.assert_not_called()

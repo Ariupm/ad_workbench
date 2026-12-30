@@ -59,9 +59,28 @@ def _failure(result):
     return "Codex 未完成综合判断，请检查本机 Codex CLI 登录状态及服务可用性。"
 
 
+def _cli_command(*, windows=None):
+    """Resolve the deployment account's CLI, including npm-only Windows logons."""
+    if windows is None:
+        windows = os.name == "nt"
+    binary = shutil.which("codex.exe" if windows else "codex")
+    if binary:
+        return [binary]
+    if windows:
+        # A scheduled logon may have npm on PATH without the desktop app's
+        # private bin directory. Use the package entry point, never cmd.exe.
+        shim = shutil.which("codex.cmd")
+        node = shutil.which("node.exe")
+        if shim and node:
+            entry = Path(shim).parent / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+            if entry.is_file():
+                return [node, str(entry)]
+    return []
+
+
 def request(prompt: str, schema: dict) -> dict:
     """Use an ephemeral, read-only CLI in a unique directory for each request."""
-    cli = shutil.which("codex.exe" if os.name == "nt" else "codex")
+    cli = _cli_command()
     if not cli:
         raise ReviewError("未找到本机 Codex CLI，请确认已安装且可从 PATH 启动。")
     timeout = _timeout()
@@ -71,7 +90,7 @@ def request(prompt: str, schema: dict) -> dict:
             spec = Path(folder) / "schema.json"
             reply = Path(folder) / "reply.json"
             spec.write_text(json.dumps(schema, ensure_ascii=False, allow_nan=False), "utf-8")
-            args = [cli, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
+            args = [*cli, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
                     "--sandbox", "read-only", "--color", "never", "--json",
                     "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
                     "-c", "project_doc_max_bytes=0", "-c", 'model_reasoning_effort="medium"']
