@@ -51,10 +51,17 @@ const pairsFirst=r=>(r.combinationMode||r.plan?.review?.combinationMode)==='pair
 const statisticsOnly=r=>r.statisticsOnly===true||r.plan?.review?.mode==='statistics_only';
 const statisticsBadge='<span class="badge warn">仅统计</span>';
 const archivedCombinations=r=>!statisticsOnly(r)&&isCurrent(r)&&!pairsFirst(r);
+// Reports saved before rule versioning keep the original R1 thresholds.
+function ruleNumber(r){
+ const value=r.plan?.ruleRevision??r.ruleRevision??1;
+ return Number.isSafeInteger(value)&&value>0?value:null
+}
+const ruleLabel=r=>ruleNumber(r)?'R'+ruleNumber(r):'版本待核对';
+const oldRules=r=>r.policy!==cfg.policy||archivedCombinations(r)||(isCurrent(r)&&(!ruleNumber(r)||ruleNumber(r)!==ruleNumber(cfg)));
 const hasV9Review=r=>isCurrent(r)||v9Report(r);
 const hasFourBatches=r=>hasV9Review(r)||v8Report(r);
 const hasFocusReview=r=>hasFourBatches(r)||v7Report(r);
-const reportEdition=r=>/^dialogue-codex-v\d+$/.test(r.policy)?r.policy.split('-').at(-1).toUpperCase()+(isCurrent(r)&&!statisticsOnly(r)?(pairsFirst(r)?' · 双属性优先':' · 旧版组词'):''):'';
+const reportEdition=r=>/^dialogue-codex-v\d+$/.test(r.policy)?r.policy.split('-').at(-1).toUpperCase()+(isCurrent(r)?' · '+ruleLabel(r):'')+(isCurrent(r)&&!statisticsOnly(r)?(pairsFirst(r)?' · 双属性优先':' · 旧版组词'):''):'';
 const hasConflictReview=r=>hasFocusReview(r)||v6Report(r);
 const codexMode=r=>hasConflictReview(r)||v5Report(r)||['dialogue-codex-v3','dialogue-codex-v4'].includes(r.policy);
 let lastJobId='';
@@ -65,8 +72,8 @@ let children=new Map(),childState=new Map();
 function toast(msg){$('#toast').textContent=msg;$('#toast').classList.add('show');clearTimeout(toastId);toastId=setTimeout(()=>$('#toast').classList.remove('show'),3900)}
 async function api(url,data,blob=false){
  const res=await fetch('/api/'+url,data===undefined?{}:{method:'POST',headers:{'X-Console-Key':cfg.token,'Content-Type':'application/json'},body:JSON.stringify(data)});
- if(res.status===401&&cfg?.remote){location.reload();throw new Error('请重新登录。')}
- if(!res.ok){const err=await res.json().catch(()=>({}));throw new Error(typeof err.detail==='string'?err.detail:'服务暂时不可用，请刷新重试。')}
+ if(res.status===401&&cfg?.remote&&url!=='personal/login'){location.reload();throw new Error('请重新登录。')}
+ if(!res.ok){const err=await res.json().catch(()=>({}));throw Object.assign(new Error(typeof err.detail==='string'?err.detail:'服务暂时不可用，请刷新重试。'),{status:res.status})}
  return blob?res:res.json()
 }
 
@@ -137,6 +144,8 @@ document.addEventListener('input',()=>{lastTyping=Date.now()});
 function controls(){
  const access=cfg.remote?(cfg.canAnalyze?'可分析 · 广告只读':'广告只读'):(cfg.write?'领星 · 写入已开启':'领星 · 只读模式');
  $('#secure').innerHTML=dbLabel()+`<span class="cap ${cfg.write?'can':''}">${ico('shield',16)}${access}</span>`;
+ if(cfg.canManageRules)$('#secure').innerHTML+=btn('personalOut','退出个人账号','','lanbutton');
+ else if(cfg.personalLogin)$('#secure').innerHTML+=btn('personal','个人登录','','lanbutton');
  if(cfg.remote)$('#secure').innerHTML+=btn('lanLogout','退出登录','','lanbutton');
  else if(cfg.lanUrl)$('#secure').innerHTML+=btn('lanPanel','局域网','','lanbutton');
  $('nav').innerHTML=navs.map(([id,name,s])=>`<a href="#${id}" class="${(route==='report'||route==='job'?'history':route)===id?'on':''}">${ico(s)}${name}</a>`).join('')
@@ -171,7 +180,7 @@ async function lanPanel(action='view'){
   <p class="dbnote">仅向可信同事提供访问码。登录后可以查看广告数据、导出报告和预览否定范围，无法更改广告。访问码长期有效，仅在本机手动更换时改变。每次登录有效 8 小时，超时或服务重启后用原码重新登录。</p>
   <div class="dbrow"><b>允许局域网发起分析</b>${btn('lanPolicy',data.allowAnalysis?'关闭远程分析':'开启远程分析','','sm',data.allowAnalysis?'disable':'enable')}</div>
   <p class="dbnote">当前${data.allowAnalysis?'已开启':'已关闭'}。开启后，所有已登录用户都能发起分析。分析会将相关搜索词和指标发送到评审服务，使用本机 Codex 额度。重启或换码后保留设置。更改后请让同事刷新页面。</p>
-  <div class="lanFoot">HTTP 连接未加密，仅适合可信局域网。请勿将地址转发到公网。</div>
+  <div class="lanFoot">${data.url.startsWith('https:')?'本网络已配置 HTTPS，可在登录后使用个人账号。':'HTTP 仅适合可信局域网，不开放远程个人登录。'}请勿将地址转发到公网。</div>
  </div>`);
  for(const field of dlg.querySelectorAll('input[readonly]'))field.addEventListener('click',()=>field.select());
 }
@@ -293,7 +302,7 @@ function reportHead(){
  main.innerHTML=`<div class="crumbs">${btn('home','广告组合','back','link')} / ${esc(c.portfolio_name)} / 搜索词报告 ${reportEdition(r)}${r.snapshot_of?' · 历史明细复算':''}</div>`+
  heading(esc(c.name),`${esc(c.store)}　${esc(c.type.toUpperCase())}　活动 ID ${esc(c.campaign_id)}　<span class="nobr">${esc(c.period)}</span>`,(cfg.canAnalyze===false?'':btn('rerun','重新分析','reload'))+btn('evidence','查看明细','search')+btn('export','导出明细','download','','csv')+btn('export','导出 Excel','download','primary','xlsx'))+
  (c.directory_fallback?note('仅分析 · 当前活动使用最近同步的目录信息。可查看、复制和导出结果，无法提交广告变更。'):'')+
- (statisticsOnly(r)?statisticsNotice(r):r.policy!==cfg.policy||archivedCombinations(r)?note('旧版报告保留当时的结论。点击「重新分析」将按当前规则另存新报告。',true):'')+
+ (statisticsOnly(r)?statisticsNotice(r):oldRules(r)?note('旧版报告保留当时的规则和结论，仅供查看、预览和导出。点击「重新分析」将按当前规则另存新报告。',true):'')+
  `<section class="panel"><div id="tabs"></div><div id="results"></div></section>`;
  showResult()
 }
@@ -561,7 +570,8 @@ const originalV10Guide=guideV9.map(item=>{
  return extra?[item[0],item[1],item[2],[...item[3],extra]]:item
 });
 // Current rules are shared by the guide and new report tabs. Keep earlier editions intact.
-const ruleGuide=[
+function guideFor(rules){
+ return [
  ['base','整体基准','先汇总本次活动的有效数据，再算每单广告成本（CPA）。',[
    ['分析范围','默认截至昨天的近 30 个完整自然日。使用所选活动下全部广告组、全部投放的买家搜索词，以报告所列周期为准。'],
    ['有效样本','排除带否定标记的行。未否定的 ASIN 计入活动总量，文字分析仅使用有效文本。打开「查看明细」可核对日报、活动、搜索词报告与有效样本。'],
@@ -576,14 +586,14 @@ const ruleGuide=[
    ['零覆盖','预览未命中任何完整搜索词时，保留整根依据和复核说明，跳过该否定建议。它也不会排除精准否定或拓词候选。'],
    ['成交风险','整根判断后再对交叉命中的查询去重。执行前核对可能受影响的成交词，历史花费不能当作预计节省金额。']
  ]],
- ['exact','精准否定','只复核零订单、累计花费至少 15 美元且未被已有否定覆盖的完整搜索词。',[
+ ['exact','精准否定','只复核零订单、累计花费至少 '+rules.exactSpend+' 美元且未被已有否定覆盖的完整搜索词。',[
    ['点击参考','约 20 次点击用来判断样本是否充分。结合活动 CPA 和该词实际消耗判断，点击次数没有硬性下限。'],
-   ['金额换算','非美元报告按本期汇率换算等值本币。缺少有效汇率时，暂不能核实金额门槛。'],
+   ['金额换算','按 '+rules.exactSpend+' 美元或本期汇率折算的等值本币复核零订单完整词。缺少有效汇率时，暂不能核实金额门槛。'],
    ['精否复核','每个达标词都要说明入选或未入选的理由。若拟加词组已覆盖，在「精否复核」中单列去重原因，不重复加入正式清单。'],
    ['否定边界','仅针对该完整词序。例如 rug 5x7 零单时，5x7 rug 仍按自身实绩判断。']
  ]],
  ['harvest','优质词收割','三项样本条件同时达标后，逐词判断是否适合单独投放。',[
-   ['样本条件','点击超过 20 次、订单至少 2 单、历史花费至少 20 美元。非美元报告按本期汇率折算，缺少汇率时无法确认资格。'],
+   ['样本条件','点击超过 '+rules.harvestClicks+' 次、订单至少 '+rules.harvestOrders+' 单、历史花费至少 '+rules.harvestSpend+' 美元。非美元报告按本期汇率折算，缺少汇率时无法确认资格。'],
    ['收割复核','查看每个成交词的去留理由。按完整词自身的 CPA、转化率、ACoS 和订单判断，不借用其他长尾词的订单。'],
    ['冲突提示','已标记否定的原行先排除。其他有效记录合并后若与已有或拟加否定冲突，保留合格词及提示。复制仍包含这些词，投放前须核对范围。'],
    ['匹配建议','优先精准匹配，其次词组匹配。与数据型拓词重合的目标只建一次。'],
@@ -593,16 +603,16 @@ const ruleGuide=[
    ['提取词根','统计产品词、尺寸、场景、功能、卖点、风格、颜色等。保留 non slip、living room 等完整短语。'],
    ['重叠统计','同一个搜索词可贡献给多个词根。non slip 可覆盖 non-slip 和 nonslip，连写还可单列。各根数据不能相加，词频也不等于市场搜索量。'],
    ['展示范围','表内列出能解释本期主要需求与效率的代表词根。零单或低效词根也可展示。点击「检索全部词段」核对表外数据。'],
-   ['拓词条件','用于拓词的属性至少 3 单且 CPA 合理，还要看搜索覆盖、点击、转化、实际成交来源与商品适用性。排除已选低效根及明确不符的属性。']
+   ['拓词条件','用于拓词的属性至少 '+rules.attributeOrders+' 单且 CPA 合理，还要看搜索覆盖、点击、转化、实际成交来源与商品适用性。排除已选低效根及明确不符的属性。']
  ]],
  ['expand','数据型拓词','一个有效属性加核心产品词。表内点击、订单和 CPA 来自属性词根。',[
    ['核心产品词','结合本期买家用词、覆盖数、点击、订单和 CPA 选择，例如 rug 或 runner rug。两种拓词共用同一核心词和同一批有效属性。'],
-   ['独立属性','多词属性作为一个整体。例如 non slip 加 runner rug 得到 non slip runner rug。优先考虑数据充分的属性，样本小但高效的可作补充。'],
+   ['独立属性','属性需至少 '+rules.attributeOrders+' 单且 CPA 合理。多词属性作为一个整体。例如 non slip 加 runner rug 得到 non slip runner rug。优先考虑数据充分的属性，样本小但高效的可作补充。'],
    ['完整词复核','核对历史表现、表达及实物，排除明确低效、语义冲突、与实物不符或被已有及拟加否定覆盖的目标。'],
    ['匹配与复制','优先词组，其次精准，最后广泛。已收割词可保留来源说明，复制新增词表时自动跳过。']
  ]],
  ['tests','人造组合测试','先设计双属性组合，再判断第三个属性能否带来值得单独测试的购买需求。',[
-   ['双属性初选','沿用数据型拓词的有效属性与核心产品词。主属性优先，再选有价值的补充搭配。无需属性曾同时出现。多词属性内部不换序，正反词序都自然且有购买意义时均可提议。'],
+   ['双属性初选','沿用数据型拓词的有效属性与核心产品词，每个属性至少 '+rules.attributeOrders+' 单且 CPA 合理。主属性优先，再选有价值的补充搭配。无需属性曾同时出现。多词属性内部不换序，正反词序都自然且有购买意义时均可提议。'],
    ['三属性补充','结合双属性初选和全期数据，说明第三个属性增加了什么测试价值。仅在依据充分时少量补充，否则跳过。不展开所有排列，不设固定条数或比例。'],
    ['初选词序复核','只检查两轮实际提议的完整词序。排除本期已有查询、已有或拟加否定覆盖的词、收割与单属性拓词目标及重复项。可检索初选依据和去留理由。'],
    ['正式清单','只展示复核后保留的新词。初选数包含后续淘汰和重复的词序。正式清单按批次或关键词筛选后再复制，复核面板的筛选不会改变复制范围。'],
@@ -627,14 +637,15 @@ const ruleGuide=[
    ['局域网访问','在部署电脑打开「局域网」面板取得地址和固定访问码。只有手动更换时原码才失效。登录后可查看规则与报告、导出词表、预览否定范围。局域网不能提交否定或核验回执。'],
    ['远程分析','部署电脑开启远程分析后，所有已登录用户都能在广告活动中点击「搜索词分析」，也能在报告中点击「重新分析」。分析共用部署电脑的 Codex 额度。重启或换码后需要重新登录，分析权限保持不变。']
  ]]
-];
+ ];
+}
 function guideBody(item){
  return '<dl class="guideBody">'+item[3].map(([label,value])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'
 }
 function guidePanel(key,r){
  if(statisticsOnly(r))return '';
  if(!hasConflictReview(r)&&!v5Report(r)&&r.policy!=='dialogue-codex-v4')return '';
- const item=(archivedCombinations(r)?originalV10Guide:isCurrent(r)?ruleGuide:v9Report(r)?guideV9:v8Report(r)?guideV8:v7Report(r)?guideV7:v6Report(r)?guideV6:v5Report(r)?guideV5:previousGuide).find(x=>x[0]===key);
+ const item=(archivedCombinations(r)?originalV10Guide:isCurrent(r)?guideFor(analysisRules(r.plan.rules)):v9Report(r)?guideV9:v8Report(r)?guideV8:v7Report(r)?guideV7:v6Report(r)?guideV6:v5Report(r)?guideV5:previousGuide).find(x=>x[0]===key);
  if(!item)return '';
  const review=r.plan.review||{};
  const rows=hasFocusReview(r)&&key==='roots'?[['本期取舍',review.focusSummary]]:
@@ -652,15 +663,15 @@ function guidePanel(key,r){
  const detail=rows.filter(([k,v])=>v);
  const threshold=key==='harvest'?r.plan.minHarvestSpend:hasFourBatches(r)&&key==='exact'?r.plan.minSpend:null;
  const summary=threshold?'本期花费门槛 '+money(threshold,r.campaign.currency):esc(item[2]);
- return '<details class="explanation guideInline" data-guide="'+key+'"><summary>'+ico('book',16)+'<b>'+esc(item[1])+'规则</b><span>'+summary+'</span>'+ico('down',15)+'</summary>'+guideBody(item)+(detail.length?guideBody([null,null,null,detail]):'')+'<a href="#rules/'+key+'">'+(isCurrent(r)&&!archivedCombinations(r)?'查看全部规则':'查看当前版本规则')+' '+ico('right',14)+'</a></details>'
+ return '<details class="explanation guideInline" data-guide="'+key+'"><summary>'+ico('book',16)+'<b>'+esc(item[1])+'规则</b><span>'+summary+'</span>'+ico('down',15)+'</summary>'+guideBody(item)+(detail.length?guideBody([null,null,null,detail]):'')+'<a href="#rules/'+key+'">'+(oldRules(r)?'查看当前版本规则':'查看全部规则')+' '+ico('right',14)+'</a></details>'
 }
 // The overview links to the same definitions as the report tabs.
-function guideOverview(){
+function guideOverview(rules){
  const gates=[
   ['phrase','词组否定','同一词根','比较整根 CPA 与活动基准','结合点击、花费和成交风险判断，连续覆盖为零时跳过。'],
-  ['exact','精准否定','完整搜索词','零订单，花费 ≥ 15 美元','约 20 次点击只作参考。达标逐词复核，拟加词组覆盖的词不重复列入。'],
-  ['harvest','优质词收割','完整搜索词','点击 > 20，订单 ≥ 2，花费 ≥ 20 美元','三项同时满足后再看获客成本。优先精准匹配。'],
-  ['expand','数据型拓词','单个属性','属性 ≥ 3 单且 CPA 合理','结合覆盖与商品适用性选属性，加核心产品词后再查完整词实绩。'],
+  ['exact','精准否定','完整搜索词','零订单，花费 ≥ '+rules.exactSpend+' 美元','约 20 次点击只作参考。达标逐词复核，拟加词组覆盖的词不重复列入。'],
+  ['harvest','优质词收割','完整搜索词','点击 > '+rules.harvestClicks+'，订单 ≥ '+rules.harvestOrders+'，花费 ≥ '+rules.harvestSpend+' 美元','三项同时满足后再看获客成本。优先精准匹配。'],
+  ['expand','数据型拓词','单个属性','属性 ≥ '+rules.attributeOrders+' 单且 CPA 合理','结合覆盖与商品适用性选属性，加核心产品词后再查完整词实绩。'],
   ['tests','人造组合测试','多个属性','沿用已筛选的有效属性','先选双属性，有充分依据再补三属性。逐词核查后只列可测试的新词。']
  ];
  const changes=[
@@ -680,8 +691,9 @@ function guideOverview(){
  <div class="ruleChanges">${changes.map(([id,title,explanation])=>`<a href="#rules/${id}"><b>${esc(title)}${ico('right',13)}</b><span>${esc(explanation)}</span></a>`).join('')}</div></div>
  </section>`
 }
-function showRules(key){
+function showRules(key,refreshOnly=false){
  const current=cfg.policy===guidePolicy&&pairsFirst(cfg);
+ const rules=analysisRules(cfg.rules),ruleGuide=guideFor(rules);
  const active=ruleGuide.some(x=>x[0]===key)?key:'overview';
  const groups=[['报告工作表',['base','phrase','exact','harvest','roots','expand','tests']],['明细与操作',['terms','raw','operation']]];
  const link=(id,title,number='')=>`<a href="#rules/${id}"${id===active?' aria-current="location"':''}>${number?'<span aria-hidden="true">'+number+'</span>':''}${esc(title)}</a>`;
@@ -695,13 +707,23 @@ function showRules(key){
     <div class="ruleSectionHead"><h2>${number?'<span class="ruleNumber">'+number+'</span>':ico('book',18)}${esc(title)}</h2><a href="#rules" class="ruleReturn">返回目录</a></div>
     <p>${esc(summary)}</p>${guideBody([id,title,summary,details])}</article>`
  }).join('');
- main.innerHTML=heading('分析规则 <span class="ruleEdition">V10 · 双属性优先</span>','程序核算指标，Codex 结合本期数据复核。已取得明细但模型复核未完成时，报告标注「仅统计」，不提供操作建议。历史报告保留当时的规则和结论。',btn('home','返回广告组合','back'))+
+ const edition='V10 · '+ruleLabel(cfg)+' · 双属性优先';
+ const sections=guideOverview(rules)+list;
+ if(refreshOnly){
+   $('.ruleEdition').textContent=edition;
+   $('.guideList').innerHTML=sections;
+   return
+ }
+ const open=cfg.canManageRules&&key==='assistant';
+ const assistant=cfg.canManageRules?btn('ruleDesk',open?'收起规则助手':'规则助手','book',open?'soft':'primary'):'';
+ main.innerHTML=heading('分析规则 <span class="ruleEdition">'+edition+'</span>','程序核算指标，Codex 结合本期数据复核。已取得明细但模型复核未完成时，报告标注「仅统计」，不提供操作建议。历史报告保留当时的规则和结论。',assistant+btn('home','返回广告组合','back'))+
+   (open?'<div id="ruleDeskMount"></div>':'')+
    (!current?note('服务版本与本页不同。请在报告内查看生成时使用的规则。',true):'')+
-   '<div class="guideLayout currentGuide"><aside class="panel guideMenu" aria-label="按模块查看规则">'+links+'</aside><div class="guideList">'+guideOverview()+list+'</div></div>';
+   '<div class="guideLayout currentGuide"><aside class="panel guideMenu" aria-label="按模块查看规则">'+links+'</aside><div class="guideList">'+sections+'</div></div>';
  if(key===active)$('#guide-'+active).scrollIntoView({block:'start'})
 }
 
-let workbookSheets,sheetList=[];
+let workbookSheets,analysisRules,sheetList=[];
 function currentSheet(){return sheetList.find(item=>item.key===sub)}
 function showResult(){
  const r=report,item=currentSheet(),only=statisticsOnly(r);
@@ -757,7 +779,7 @@ function sheetCell(sheet,row,index,col){
  let cl=primary?'mainCell':type>=0?'numeric':'word';
  if(primary)value='<b>'+value+'</b>';
  if(col===0&&['phrase','exact'].includes(sub)){
-  const live=cfg.write&&!report.campaign.directory_fallback&&report.campaign.type==='sp'&&!report.snapshot_of&&isCurrent(report);
+  const live=cfg.write&&!report.campaign.directory_fallback&&report.campaign.type==='sp'&&!report.snapshot_of&&isCurrent(report)&&!oldRules(report);
   value+='<div class="inlinePreview">'+btn('preview',live?'执行否定':'否定预览','block','sm danger',v)+'</div>';
  }
  if(sub==='tests'&&col===4)value='<span class="badge '+((v==='主推'||v==='第一批')?'ok':(v==='需核实'||v==='条件补充')?'warn':'')+'">'+value+'</span>';
@@ -872,20 +894,73 @@ function listHistory(){
  const t=$('#histRows');
  t.innerHTML=!rows.length?empty(historyQ?'未找到匹配的记录':'还没有分析报告，展开广告组合即可开始分析。',btn('home','查看组合','back')):pages(rows,histPage,15,'hpage',chunk=>table(['广告活动','分析周期','花费','订单','CPA','否定建议','生成时间','操作'],chunk.map(r=>{
   const c=r.campaign;
-  return `<tr><td><div class="campname">${esc(c.name)}</div><div class="meta">${esc(c.portfolio_name)} · ${esc(c.store)}</div></td><td>${esc(c.period)}</td><td>${money(r.total.spend,c.currency)}</td><td>${n(r.total.orders)}</td><td>${money(r.total.cpa,c.currency)}</td><td>${statisticsOnly(r)?'—':n(r.counts.exact+r.counts.phrase)}</td><td>${when(r.time)}<div class="meta">${reportEdition(r)} ${statisticsOnly(r)?statisticsBadge:r.policy!==cfg.policy?'旧版报告':codexMode(r)?'Codex 综合判断':'当前规则'}</div></td><td>${btn('report','查看报告','','link',r.id)}${btn('xlsx','导出','download','sm',r.id)}</td></tr>`
+  return `<tr><td><div class="campname">${esc(c.name)}</div><div class="meta">${esc(c.portfolio_name)} · ${esc(c.store)}</div></td><td>${esc(c.period)}</td><td>${money(r.total.spend,c.currency)}</td><td>${n(r.total.orders)}</td><td>${money(r.total.cpa,c.currency)}</td><td>${statisticsOnly(r)?'—':n(r.counts.exact+r.counts.phrase)}</td><td>${when(r.time)}<div class="meta">${reportEdition(r)} ${statisticsOnly(r)?statisticsBadge:oldRules(r)?'旧版报告':codexMode(r)?'Codex 综合判断':'当前规则'}</div></td><td>${btn('report','查看报告','','link',r.id)}${btn('xlsx','导出','download','sm',r.id)}</td></tr>`
  }).join(''),'hist'))
 }
+const accountBus=typeof BroadcastChannel==='function'?new BroadcastChannel('workbench-account'):null;
+if(accountBus)accountBus.onmessage=()=>location.reload();
+function personalLogin(){
+ modal('个人账号登录',`<form id="personalForm" class="pad personalForm">
+ <p class="muted">请使用部署负责人开通的个人账号。登录有效期为 30 分钟。</p>
+ <label>账号<input name="username" required maxlength="64" autofocus autocomplete="username"></label>
+ <label>密码<input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
+ <label>动态验证码<input name="otp" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="验证器上的 6 位数字"></label>
+ <p id="personalError" role="alert"></p><button type="submit" class="primary">登录</button></form>`);
+ const form=$('#personalForm');
+ form.onsubmit=async ev=>{
+  ev.preventDefault();const submit=form.querySelector('button');submit.disabled=true;
+  try{
+   await api('personal/login',Object.fromEntries(new FormData(form)));
+   accountBus?.postMessage('changed');location.replace('#rules/assistant');location.reload()
+  }catch(error){form.querySelector('[role=alert]').textContent=error.message;form.elements.otp.value=''}
+  finally{submit.disabled=false}
+ }
+}
+function updateRuleGuide(data){
+ if(!data.rules||data.ruleRevision<=cfg.ruleRevision)return;
+ cfg.rules=data.rules;cfg.ruleRevision=data.ruleRevision;
+ if(route==='rules'&&$('.guideList'))showRules(location.hash.split('/')[1],true)
+}
+async function checkPersonal(){
+ if(!cfg?.canManageRules&&route!=='rules')return;
+ const current=seq;
+ try{
+  const latest=await api('settings');
+   if(current!==seq)return;
+   if(latest.canManageRules!==cfg.canManageRules||latest.ruleAdmin!==cfg.ruleAdmin){location.reload();return}
+   if(latest.ruleRevision>cfg.ruleRevision){
+     updateRuleGuide(latest);
+     if(route==='rules'){
+       toast('分析规则已更新至 R'+cfg.ruleRevision);
+       stopDesk?.refresh?.()
+     }
+   }
+ }catch{if($('#ruleDeskMount'))toast('正在等待工作台恢复连接。')}
+}
+let stopDesk;
 async function navigate(){
+ stopDesk?.();stopDesk=null;
  const v=++seq;dlg.close();preview=null;
  const [r,id]=location.hash.slice(1).split('/');
  route=['history','events','job','report','rules'].includes(r)?r:'home';
  controls();window.scrollTo(0,0);
  main.innerHTML=loading('正在加载…');
  try{
+ if(['rules','history','report'].includes(route)){
+   // Another administrator can activate a new revision while this tab is open.
+   const latest=await api('settings');if(v!==seq)return;
+   cfg={...latest,interval:latest.interval||300};controls()
+ }
  if(route==='home'){
    if(ports?.labels_time)ports=null;await home();
    if(v===seq&&active)$('#campaigns')?.parentElement?.closest('tr')?.previousElementSibling?.scrollIntoView({block:'start'})
- }else if(route==='rules'){showRules(id)}
+ }else if(route==='rules'){
+   showRules(id);
+   if(cfg.canManageRules&&id==='assistant'){
+     const desk=await import('/api/rule-admin/desk.mjs');if(v!==seq)return;
+     stopDesk=desk.openDesk({main:$('#ruleDeskMount'),api,esc,toast,heading,ico,user:cfg.ruleAdmin,checkPersonal,updateRuleGuide})
+   }
+ }
  else if(route==='job'){await waitJob(id)}
  else if(route==='report'){
    const rr=await api('reports/'+encodeURIComponent(id));if(v!==seq)return;
@@ -907,11 +982,14 @@ function rerenderHome(force=false){
 }
 async function action(b){
  const a=b.dataset.do,v=b.dataset.v;
+ if(a==='personal')return personalLogin();
+ if(a==='ruleDesk'){location.hash=$('#ruleDeskMount')?'rules':'rules/assistant';return}
+ if(a==='personalOut'){await api('personal/logout',{});accountBus?.postMessage('changed');location.replace('#rules');location.reload();return}
  if(a==='lanPanel')return lanPanel();
  if(a==='lanPolicy')return lanPanel(v);
  if(a==='rotateCode')return lanPanel('rotate');
  if(a==='copyInvite')return copyWords($('#lanAddress').value+'\n访问码 '+$('#lanKey').value,'地址和访问码已复制');
- if(a==='lanLogout'){await api('lan/logout',{});location.reload();return}
+ if(a==='lanLogout'){await api('lan/logout',{});accountBus?.postMessage('changed');location.reload();return}
  if(a==='toggle'){
    active=active===v?'':v;if(active&&ports.labels_time)children.delete(v);showPorts();
    if(active){const row=$('tr.open');if(row&&row.getBoundingClientRect().top>innerHeight*.47)row.scrollIntoView({behavior:'smooth',block:'start'})}
@@ -978,9 +1056,9 @@ document.addEventListener('change',({target:t})=>{
  if(t.id==='type'||t.id==='state'){Object.assign(childState.get(active),{[t.id]:t.value,page:1});showCampRows()}
  if(t.id==='enabled'){onlyEnabled=t.checked;sessionStorage.setItem('enabled',onlyEnabled?'1':'0');ports=null;rerenderHome()}
 });
-dlg.addEventListener('close',()=>{if(dlg.querySelector('.lanShare'))dlg.replaceChildren()});
+dlg.addEventListener('close',()=>{if(dlg.querySelector('.lanShare,.personalForm'))dlg.replaceChildren()});
 async function init(){
- ({workbookSheets}=await import('/static/workbook.mjs'));
+ ({workbookSheets,analysisRules}=await import('/static/workbook.mjs'));
  cfg=await api('settings');
  const marker=document.createElement('span');
  marker.className='instanceMark'+(cfg.production?' prod':'');
@@ -990,7 +1068,9 @@ async function init(){
  document.title=marker.textContent+' · '+document.title;
  cfg.interval=cfg.interval||300;range={start:cfg.start,end:cfg.end};
  window.addEventListener('hashchange',navigate);
- document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkDb();autoSync()}});
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkPersonal();checkDb();autoSync()}});
+ setInterval(()=>{if(!document.hidden)checkPersonal()},12000);
+ window.addEventListener('pageshow',e=>{if(e.persisted)checkPersonal()});
  setInterval(checkDb,60000);setInterval(autoSync,5000);
  checkDb();await navigate()
 }

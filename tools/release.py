@@ -27,7 +27,8 @@ def build(folder, rev):
             rel = PurePosixPath(item.filename)
             if rel.is_absolute() or '..' in rel.parts or ':' in item.filename or '\\' in item.filename:
                 raise ValueError('Invalid archive path')
-            if len(rel.parts) > 1 and rel.parts[0] not in ('static','tests','analysis'):
+            if (len(rel.parts) > 1 and rel.parts[0] not in ('static','tests','analysis')
+                    and rel.as_posix() != 'tools/rule_admin.py'):
                 continue
             if rel.suffix not in ('.py','.js','.css','.html','.svg','.mjs','.cmd','.md','.txt'):
                 continue
@@ -35,7 +36,7 @@ def build(folder, rev):
             file.parent.mkdir(parents=True,exist_ok=True)
             file.write_bytes(archive.read(item))
     (folder/'RELEASE').write_text(rev+'\n',encoding='ascii')
-    for js in ('app.js','lan-login.js','workbook.mjs'):
+    for js in ('app.js','lan-login.js','workbook.mjs','desk.mjs'):
         subprocess.run(['node','--check','static/'+js],cwd=folder,check=True)
     subprocess.run([sys.executable,'-B','-X','utf8','-m','unittest','discover','-s','tests'],
                    cwd=folder,check=True)

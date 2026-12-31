@@ -23,7 +23,10 @@ def read_instance(root):
         raise ValueError('请配置有效的广告组合名称前缀。')
     online = mode == 'production'
     version = root / 'RELEASE'
-    return (online, 8879 if online else 8880, prefix.strip(),
+    port = 8879 if online else cfg.get('development_port', 8880)
+    if not online and (type(port) is not int or not 8880 <= port <= 8899):
+        raise ValueError('开发端口须在 8880 到 8899 之间。')
+    return (online, port, prefix.strip(),
             version.read_text('utf8').strip() if version.is_file() else '',
             cfg.get('pg_driver_dir', ''))
 

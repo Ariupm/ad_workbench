@@ -16,6 +16,8 @@ if __name__=='__main__':
     site_config.activate()
 import catalog,engine,negatives,aba
 from workbench_lan import LanGateway
+from rule_auth import RuleAuth
+from rule_desk import RuleDesk, install
 
 ROOT=Path(__file__).resolve().parent
 STATE=ROOT/'data'
@@ -28,6 +30,12 @@ POLICY='dialogue-codex-v10'
 TOKEN=secrets.token_urlsafe(32)
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 app.add_middleware(GZipMiddleware,minimum_size=1800)
+
+@app.exception_handler(fastapi.exceptions.RequestValidationError)
+async def validation_failure(request:Request,exc):
+    if request.url.path.startswith(('/api/personal/', '/api/rule-admin/')):
+        return JSONResponse({'detail':'请求格式不正确，请检查输入内容。'},status_code=422)
+    return await fastapi.exception_handlers.request_validation_exception_handler(request,exc)
 pool=ThreadPoolExecutor(max_workers=4,thread_name_prefix='analysis')
 lock=threading.RLock()
 jobmap={}
@@ -49,6 +57,8 @@ def initialize():
     sql('create table if not exists events (id text primary key, report text, created text, kind text, term text, status text, message text)')
     sql("update events set status='unknown',message='服务中断，需核对领星回执。' where status='sending'")
 initialize()
+admin_auth=RuleAuth(STATE)
+rule_desk=RuleDesk(STATE,engine)
 
 def invalid(code,message):
     raise HTTPException(status_code=code,detail=message)
@@ -303,7 +313,7 @@ def campaigns(port,period,refresh=False,enabled=False):
 
 @app.middleware('http')
 async def protect(request:Request,call_next):
-    response=await lan.route(request,call_next,ROOT,TOKEN)
+    response=await lan.route(request,call_next,ROOT,TOKEN,auth=admin_auth)
     response.headers['Cache-Control']='no-store'
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['X-Frame-Options']='DENY'
@@ -325,9 +335,12 @@ def asset(name:str):
 def settings(request:Request):
     yesterday=date.today()-timedelta(days=1)
     remote=request.state.remote
+    user=admin_auth.user(request)
     return dict(token=request.state.console_key,write=not remote and negatives.enabled(),policy=POLICY,
                 production=site_config.PRODUCTION,portfolioPrefix=site_config.PREFIX,revision=site_config.REVISION,
-                remote=remote,lanUrl=lan.url,canAnalyze=not remote or lan.allow_analysis,
+                remote=remote,lanUrl=lan.url,canAnalyze=not remote or lan.allow_analysis or bool(user),
+                canManageRules=bool(user),ruleAdmin=user['username'] if user else None,
+                personalLogin=not remote or request.url.scheme=='https',**rule_desk.current(),
                 combinationMode=getattr(engine,'COMBINATION_MODE',None),interval=DIRECTORY_TTL,start=str(yesterday-timedelta(days=29)),end=str(yesterday))
 @app.get('/api/portfolios')
 def directory(start:str,end:str,refresh:bool=False,enabled:bool=False):
@@ -425,13 +438,15 @@ def run(jobid,selected,period):
 
 def analyze_and_save(jobid,c,rows,period,*,snapshot=None):
     """Live fetches and offline verification use identical statistics and decision code."""
+    frozen=jobmap[jobid].get('ruleSnapshot') or rule_desk.current()
     try:
         analysis=engine.analyze(c,rows,period,progress=lambda message:update(jobid,4,message),
-                                best_effort=True,statistics_only=bool(c.get('negative_details_missing')))
+                                best_effort=True,statistics_only=bool(c.get('negative_details_missing')),rules=frozen['rules'])
     except engine.ReviewError:
         # Rebuild from the source rows. Never publish a half-reviewed recommendation.
         update(jobid,4,'正在汇总搜索词明细和词根数据')
-        analysis=engine.analyze(c,rows,period,statistics_only=True)
+        analysis=engine.analyze(c,rows,period,statistics_only=True,rules=frozen['rules'])
+    analysis['plan'].update(frozen)
     return _save_analysis(jobid,c,rows,period,analysis,snapshot=snapshot)
 
 def _save_analysis(jobid,c,rows,period,analysis,*,snapshot=None):
@@ -483,6 +498,7 @@ def _save_analysis(jobid,c,rows,period,analysis,*,snapshot=None):
         notes.append(f"{term} 已验证 {m['orders']} 单，转化率 {cv}，ACoS {ac}。精准优先，词组可扩展。ABA 仅作搜索热度参考。")
     counts={k:len(plan[k]) for k in ('phrase','exact','harvest','expand','tests')}
     report={'id':jobid,'policy':POLICY,'time':stamp(),'campaign':c,'total':st['total'],'counts':counts,
+            'ruleRevision':plan.get('ruleRevision',1),
             'combinationMode':plan.get('review',{}).get('combinationMode')}
     if plan.get('review',{}).get('mode')=='statistics_only':
         report['statisticsOnly']=True
@@ -495,15 +511,16 @@ def _save_analysis(jobid,c,rows,period,analysis,*,snapshot=None):
 def analyze(sel:Selection):
     period=check_window(sel.start,sel.end)
     if any(not i.isdigit() for i in [sel.profile_id,sel.portfolio_id,sel.campaign_id]):invalid(422,'标识不合法')
-    key=(sel.profile_id,sel.portfolio_id,sel.campaign_id,period)
-    with lock:
+    with rule_desk.lock,lock:
+        frozen=rule_desk.current()
+        key=(sel.profile_id,sel.portfolio_id,sel.campaign_id,period,frozen['ruleRevision'])
         for jid in list(jobmap):
             job=jobmap[jid]
             if job['status']=='running' and job['key']==key:return {'id':jid}
             if job['status']!='running' and time.time()-job['at']>3600:del jobmap[jid]
         if sum(j['status']=='running' for j in jobmap.values())>=8:invalid(429,'分析任务较多，请稍后再试。')
         jid=uuid.uuid4().hex
-        jobmap[jid]=dict(key=key,status='running',step=0,at=time.time(),message='任务已接收，正在排队等待分析')
+        jobmap[jid]=dict(key=key,ruleSnapshot=frozen,status='running',step=0,at=time.time(),message='任务已接收，正在排队等待分析')
         pool.submit(run,jid,sel,period)
         return dict(id=jid)
 @app.get('/api/jobs/{jid}')
@@ -524,6 +541,8 @@ def get_report(rid):
 @app.get('/api/reports/{rid}')
 def show_report(rid:str):
     return get_report(rid)
+
+install(app,rule_desk,admin_auth,ROOT/'static',get_report)
 
 def raw_csv(report):
     buf=io.StringIO(newline='')
@@ -589,6 +608,7 @@ def preview(sel):
     elif c.get('pending_db'):reason='此 SP 活动尚未入库，待数据库同步后请重新分析。'
     elif c['state'].lower()!='enabled':reason='活动未启用，不能执行。'
     elif r.get('time') and r.get('policy')!=POLICY:reason='这是旧规则报告，请按当前规则重新分析。'
+    elif r['plan'].get('ruleRevision',1)!=rule_desk.current()['ruleRevision']:reason='规则门槛已更新，请重新分析后再提交。'
     elif time.time()-meta['created']>3600 or sql('select id from reports where scope=? order by created desc limit 1',meta['scope'])[0]['id']!=sel.report:
         reason='请重新分析当前活动，并使用一小时内的最新报告。'
     elif c['period'].split(' - ')[-1]!=str(date.today()-timedelta(days=1)):
@@ -618,10 +638,11 @@ def negative_confirm(body:Approve):
     with lock:ticket=tickets.pop(body.token,None)
     if not ticket or ticket[0]<time.time():invalid(409,'本次确认已用过或过期，请重新预览。')
     sel=ticket[1]
-    info=preview(sel)
-    if not info['allowed']:invalid(403,info['reason'])
-    eid=uuid.uuid4().hex
-    sql('insert into events values(?,?,?,?,?,?,?)',eid,sel.report,stamp(),sel.kind,sel.term,'sending','正在提交并核对领星回执')
+    with rule_desk.lock:
+        info=preview(sel)
+        if not info['allowed']:invalid(403,info['reason'])
+        eid=uuid.uuid4().hex
+        sql('insert into events values(?,?,?,?,?,?,?)',eid,sel.report,stamp(),sel.kind,sel.term,'sending','正在提交并核对领星回执')
     try:result=negatives.execute(info['campaign'],sel.term,sel.kind)
     except Exception:result=dict(status='unknown',message='提交结果不明，请核对领星记录，切勿重复操作。')
     sql('update events set status=?,message=? where id=?',result['status'],result['message'],eid)

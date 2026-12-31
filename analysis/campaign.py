@@ -16,6 +16,7 @@ _lex = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("lexicon.py
 ReviewError = _judge.ReviewError
 POLICY = _judge.POLICY
 COMBINATION_MODE = _judge._explore.COMBINATION_MODE
+DEFAULT_RULES = _judge.DEFAULT_RULES
 _BASE_NORM = _skill.make_normalizer({"bears": "bear", "patterns": "pattern", "blankets": "blanket",
                                     "towels": "towel", "curtains": "curtain", "pillows": "pillow"})
 # Each axis captures its magnitude and either inches, or feet with optional inches.
@@ -369,20 +370,42 @@ def _money(value, currency):
     return ("$" if currency == "USD" else currency + " ") + f"{value:,.2f}"
 
 
-def _thresholds(campaign, currency, notes):
+def _snapshot_rules(rules):
+    """Copy before any external review so concurrent jobs never share mutable state."""
+    values = dict(DEFAULT_RULES if rules is None else rules)
+    if values.keys() != DEFAULT_RULES.keys() or any(type(x) is not int or x <= 0 for x in values.values()):
+        raise ValueError("需要完整的五项正整数规则。")
+    return values
+
+
+def _thresholds(campaign, currency, notes, rules=DEFAULT_RULES):
+    exact, harvest = rules["exactSpend"], rules["harvestSpend"]
     if currency == "USD":
-        return 15, 20
+        return exact, harvest
     try:
         rate = Decimal(str(campaign.get("usd_to_local")))
         if not rate.is_finite() or rate <= 0:
             raise InvalidOperation
         amounts = tuple(float((n * rate).quantize(Decimal("0.01"), rounding=ROUND_CEILING))
-                        for n in (15,20))
+                        for n in (exact,harvest))
     except (InvalidOperation, ValueError):
         notes.append(f"未取得有效的美元兑 {currency} 汇率，无法核实精准否定和收割金额，词根及拓词按本币分析。")
         return None, None
-    notes.append(f"按 1 美元兑换 {rate} {currency} 将 15 和 20 美元分别换算为本币，金额向上取至分。")
+    notes.append(f"按 1 美元兑换 {rate} {currency} 将 {exact} 和 {harvest} 美元分别换算为本币，金额向上取至分。")
     return amounts
+
+
+def rule_candidates(stats, campaign, rules, core=""):
+    """Preview numeric gates only, without re-fetching data or invoking the reviewer."""
+    limits = _snapshot_rules(rules)
+    currency = campaign.get("currency") or "币种待核实"
+    exact_floor, harvest_floor = _thresholds(campaign, currency, [], limits)
+    plan = dict(rules=limits, currency=currency, minSpend=exact_floor, minHarvestSpend=harvest_floor)
+    exact, harvest = _judge.query_candidates(stats, plan, _hit)
+    attributes = [q for q, m in stats["roots"].items()
+                  if q != core and m["orders"] >= limits["attributeOrders"]]
+    return dict(exact=sorted(exact), harvest=sorted(harvest), attributes=sorted(attributes),
+                minSpend=exact_floor, minHarvestSpend=harvest_floor)
 
 
 def _scope_notes(campaign, rows, stats, plan):
@@ -408,8 +431,9 @@ def _scope_notes(campaign, rows, stats, plan):
                      f"花费 {_money(impact['spend'],cur)}、{impact['orders']} 单。历史花费不等于可节省金额。")
 
 
-def analyze(campaign, rows, period, *, reviewer=None, progress=None, statistics_only=False, best_effort=False):
+def analyze(campaign, rows, period, *, reviewer=None, progress=None, statistics_only=False, best_effort=False, rules=None):
     """Build a complete, JSON-serializable seven-sheet report for one Lingxing campaign."""
+    limits = _snapshot_rules(rules)
     normalized = [_row(campaign,r,allow_missing=statistics_only) for r in rows]
     extra={normalize(q):label for q,label in (campaign.get("root_labels") or {}).items() if label}
     titles=[normalize(t) for t in (campaign.get("product_titles") or [campaign.get("product_title")]) if t]
@@ -448,14 +472,15 @@ def analyze(campaign, rows, period, *, reviewer=None, progress=None, statistics_
                        f"共 {len(targets)} 个投放词" if len(targets)!=1 else targets[0]]).strip()
     notes = [f"活动 ID {campaign.get('campaign_id') or '待核对'}，按活动读取全部广告组及投放。"
              "搜索词报告中的词面不代表商品实物属性。"]
-    threshold, harvest_floor = _thresholds(campaign,currency,notes)
+    threshold, harvest_floor = _thresholds(campaign,currency,notes,limits)
     if threshold is not None and not statistics_only:
         notes.append(f"精准否定仅考虑花费至少 {_money(threshold,currency)} 的零单完整词，结合约 20 次点击和本活动 CPA 综合判断。"
-                     f"收割需超过 20 次点击、至少 2 单、花费达到 {_money(harvest_floor,currency)} 且 CPA 合理。")
+                     f"收割需超过 {limits['harvestClicks']} 次点击、至少 {limits['harvestOrders']} 单、"
+                     f"花费达到 {_money(harvest_floor,currency)} 且 CPA 合理。")
     if titles:notes.append("投放商品标题核对依据为 "+"、".join(dict.fromkeys(campaign.get("product_titles") or [campaign.get("product_title")]))+"。")
     if not statistics_only:
         notes.append("以实际花费和成交判断。词组否定同时汇总出单与未出单词，复核可能被拦截的实际订单。")
-        notes.append("词根词频不设订单门槛。用于拓词和组合的属性根至少 3 单，以 CPA 为主，数据量大优先，较小数据可补充。")
+        notes.append(f"词根词频不设订单门槛。用于拓词和组合的属性根至少 {limits['attributeOrders']} 单，以 CPA 为主，数据量大优先，较小数据可补充。")
     if len(groups)>1:
         notes.append("多广告组按搜索词合并。活动级否定会影响所有广告组，请逐组复核成交和商品差异。")
     if any(r["negative"]!="none" for r in normalized):
@@ -469,6 +494,8 @@ def analyze(campaign, rows, period, *, reviewer=None, progress=None, statistics_
                 currency=currency, source="领星广告活动搜索词报告，使用报告归因口径，未提供具体归因天数。",
                 basis=basis,minClicks=None,minSpend=threshold,minHarvestSpend=harvest_floor,core="",categories=categories,
                 phrase=[],exact=[],harvest=[],expand=[],tests=[],exclude=[],notes=notes,empty={})
+    if rules is not None:
+        plan["rules"] = limits
     if statistics_only:
         notice="本次提供搜索词明细、词根及广告指标，可直接查看和导出。"
         if campaign.get("negative_details_missing"):
@@ -528,7 +555,7 @@ def analyze(campaign, rows, period, *, reviewer=None, progress=None, statistics_
         plan["empty"]["词根词频"]="本期没有可统计的文字词根。"
     elif threshold is None:
         plan["empty"]["优质词收割"]="缺少本期汇率。"
-        plan["empty"]["精准否定"]="缺少本期汇率，无法核实 15 美元门槛。"
+        plan["empty"]["精准否定"]=f"缺少本期汇率，无法核实 {limits['exactSpend']} 美元门槛。"
     elif not plan["exact"]:
         audit=plan["review"].get("exactReview",[])
         plan["empty"]["精准否定"]=(f"完成 {len(audit)} 个候选的逐词复核，无需单独精准否定。"

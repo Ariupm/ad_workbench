@@ -10,6 +10,7 @@ ReviewError = _transport.ReviewError
 POLICY = "dialogue-codex-v10"
 _explore = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("explore.py"))))
 _harvest = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("harvest.py"))))
+DEFAULT_RULES = runpy.run_path(str(Path(__file__).with_name("rule_defaults.py")))["DEFAULT_RULES"]
 STR = {"type":"string"}
 
 def obj(**fields):
@@ -33,10 +34,10 @@ RULES = """你是亚马逊广告搜索词分析员。只按以下已确认的运
 完整搜索词与包含该词的词根汇总必须区分。每一条完整词对同一根只贡献一次。词根之间有重叠，不能加总。
 低效清理看整个根的全部出单和未出单流量。CPA为主，ACoS辅助，多变体低客单价可能推高ACoS。CPA好不能只因ACoS差就否。
 数据充分且整体明显差的可词组否定，包括有成交的词根。核对真实受影响的订单和更具体的浪费来源，避免误杀。
-精准否定只从 exactEligible 中选。要求归一化完整词零单、实际花费至少15美元（exactFloor 为等值本币），结合约20次点击与活动CPA综合判断。约20是参考，点击超过20次优先。不额外设硬点击、比例、排名或覆盖数门槛。
-优质词收割由独立步骤按合并完整词的实绩逐个判断。本轮不做收割决定，不写收割或人造组合的结论、数量、批次。
+精准否定只从 exactEligible 中选。要求归一化完整词零单、实际花费至少{exactSpend}美元（exactFloor 为等值本币），结合约20次点击与活动CPA综合判断。约20是参考，点击超过20次优先。不额外设硬点击、比例、排名或覆盖数门槛。
+优质词收割由独立步骤按合并完整词的实绩逐个判断。harvestEligible 要求点击超过{harvestClicks}次、至少{harvestOrders}单、花费至少{harvestSpend}美元（harvestFloor 为等值本币）。本轮不做收割决定，不写收割或人造组合的结论、数量、批次。
 按真实成交用词、覆盖、点击、订单和CPA判断必要核心产品词，不预设产品词、排序或权重。根据本期覆盖、点击、订单、CPA、买家购买意图和实际商品，选择最有代表性的必要产品词，单属性拓词和人造组合共用。区分大类词和有特定含义的多词产品表达。选最有数据支撑且适合商品的核心，不为拓词而堆叠近义词。
-单个属性根（含完整多词属性）至少3单、CPA合理。数据量大优先，小的补充。属性+核心词可与收割词重合并说明不重复建词。词组优先、精准其次、最后广泛。
+单个属性根（含完整多词属性）至少{attributeOrders}单、CPA合理。数据量大优先，小的补充。属性+核心词可与收割词重合并说明不重复建词。词组优先、精准其次、最后广泛。
 2或3个不同的有效属性根+核心词，自由调整自然词序，保留符合目标语言的自然变序，完整多词属性不可拆，组合不设数量上限。词组优先、精准补充，不推荐广泛。
 排除重复、已有完整查询、无意义或与真实商品矛盾的组合。缺失标题不等于不适用。需核实规格/颜色的可注明适用条件。
 区分单个相邻意图实际成交与将其作为商品属性批量组合。单击多单、混合属性、同搜、标题、归因及样本集中度都是证据，不能独立当作自动排除或分级条件。
@@ -44,7 +45,7 @@ RULES = """你是亚马逊广告搜索词分析员。只按以下已确认的运
 先按每个有意义的词根在整份报告中的全部历史表现独立判断。依据整根实际CPA相对活动基准的差距、消耗、点击充分性和ACoS，核对涉及的有效成交词并说明风险。整体明显低效可以直接否定整根，含少量优质订单时也不必先拆成更窄短语。若整根本身可接受、差在个别完整词或局部短语，可单独处理。相互交叉的根各用本身全量实绩判断。不能先扣除另一条已拟定的建议或局部浪费再确定是否达标。影响范围在作出决定后由程序去重说明。
 已有精准否定只阻止同名精否，不妨碍根据其余有效流量独立选择同名词组否定。已有词组覆盖的目标不重复列。活动名仅为商品线索，和商品标题或变体不一致时提示待核实，不凭活动名中的投放方式或否词标注过滤数据。
 区分必要产品词与独立属性。原文以 area rug、runner rug、rug 等作为产品词备选。产品词中的片段能否独立作为属性，取决于本期买家用词、真实成交和商品含义。能表达独立属性时允许使用，不因它也是某个产品词的一部分而排除；也不要把单纯的品类片段当成有效属性。多词属性应完整保留。
-至少3单只是明示最低订单条件。还要看是否是高频有效属性、转化来自哪些完整词，是否有重复搜索需求的证据。归因数量不等于独立需求次数，不能借用另一词序、另一属性或兄弟规格的业绩证明本词。数据单薄无法支持推广时在说明里保留事实即可，无需强行拓词。
+至少{attributeOrders}单只是属性根的最低订单条件。还要看是否是高频有效属性、转化来自哪些完整词，是否有重复搜索需求的证据。归因数量不等于独立需求次数，不能借用另一词序、另一属性或兄弟规格的业绩证明本词。数据单薄无法支持推广时在说明里保留事实即可，无需强行拓词。
 人造组合逐个审视属性与真实商品、自然语义，不把所有可能的排列当成最终测试词。参考真实买家自然表达，不要机械限定哪类属性排在前面。
 不得把词根实绩当作新词实绩。数据不足可跳过，不凑数量，不推测缺失信息。禁用额外的硬性门槛、固定词序、词库白名单和统一CPA倍数。
 不要重复建议已否定词或被词组覆盖的精否。生成的拓词将核对实际低效词、产品适用性和最终否定范围。已精准否定一个完整词，不代表所有包含它的长尾都已否。仅分析建议，不作出价、架构、产品诊断或广告写入。
@@ -104,8 +105,23 @@ def refine(stats,plan,seen,titles,request,progress):
     _explore.apply(stats,plan,seen,titles,ask,progress or (lambda message:None),_harvest.review_harvest,_harvest._conflicts)
 
 
+def query_candidates(stats, plan, hit):
+    """Identical pre-review boundaries for the live job and a frozen report preview."""
+    rules = plan.get("rules", DEFAULT_RULES)
+    terms = stats["terms"]
+    blocked = stats["negatives"]
+    floor = plan["minSpend"]
+    exact = {q for q, m in terms.items() if floor is not None and not m["orders"]
+             and m["spend"] >= floor and q not in blocked["exact"]
+             and not any(hit(q, root) for root in blocked["phrase"])}
+    harvest = [q for q, m in terms.items() if m["orders"] > 0
+               and not _harvest._gaps(m, plan["minHarvestSpend"], plan["currency"], rules)]
+    return exact, harvest
+
+
 def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=None,progress=None):
     request=request or _transport.request
+    prompt_rules=RULES.format_map(plan.get("rules", DEFAULT_RULES))
     terms=stats["terms"]
     roots=stats["roots"]
     blocked=stats["negatives"]
@@ -118,8 +134,8 @@ def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=N
         return value if isinstance(value,list) else []
     def report(msg):
         if progress:progress(msg)
-    def permitted(q,kind="exact"):
-        return (kind=="phrase" or q not in blocked["exact"]) and not any(hit(q,k) for k in blocked["phrase"])
+    def phrase_permitted(q):
+        return not any(hit(q,k) for k in blocked["phrase"])
     def require(ok,msg):
         if not ok:raise ValueError(msg)
     def clean(s):
@@ -131,18 +147,13 @@ def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=N
             matched=[t for t in terms if hit(t,q)]
             require(bool(matched),"词根未在明细出现 "+q)
             support[q]=matched
-            roots[q]=dict(calc(matched),blocked=not permitted(q,"phrase"))
+            roots[q]=dict(calc(matched),blocked=not phrase_permitted(q))
         return q
     def calc(keys):
         records=[terms[q] for q in sorted(keys)]
         return json.loads(json.dumps(dict(metrics(records),coverage=len(records)),default=float))
-    def eligible(q,m):
-        floor=plan["minHarvestSpend"]
-        return floor is not None and m["clicks"]>20 and m["orders"]>=2 and m["spend"]>=floor
-    harvestable=[q for q,m in terms.items() if eligible(q,m)]
+    exact_eligible,harvestable=query_candidates(stats,plan,hit)
     floor=plan["minSpend"]
-    exact_eligible={q for q,m in terms.items() if floor is not None and not m["orders"]
-                    and m["spend"]>=floor and permitted(q)}
     def lines(items):
         return [[q,*_line(items[q])] for q in sorted(items,key=lambda q:-items[q]["spend"])]
     def attach(new):
@@ -166,13 +177,13 @@ def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=N
         wire=_observed_schema(schema,roots,exact_terms)
         if partial:
             # Read the useful fields once. Optional annotations never invalidate a batch.
-            result=request(RULES+"\n"+instruction+"\nDATA_JSON\n"+_json(payload),wire)
+            result=request(prompt_rules+"\n"+instruction+"\nDATA_JSON\n"+_json(payload),wire)
             if not isinstance(result,dict) or not result:
                 if schema is FINAL:raise ReviewError("未收到建议。")
                 result={}
             return convert(result)
         for _ in range(2):
-            result=request(RULES+"\n"+instruction+error+"\nDATA_JSON\n"+_json(payload),wire)
+            result=request(prompt_rules+"\n"+instruction+error+"\nDATA_JSON\n"+_json(payload),wire)
             try:
                 _check(result,schema)
                 return convert(result)
@@ -242,7 +253,7 @@ def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=N
             if not any(hit(t,q) for t in support[q]):
                 if q not in skipped:skipped.append(q)
                 continue
-            if not permitted(q,"phrase") or any(hit(q,x) or hit(x,q) for x,_ in neg):
+            if not phrase_permitted(q) or any(hit(q,x) or hit(x,q) for x,_ in neg):
                 if partial:continue
                 raise ValueError("重复、已有否定或词组重复覆盖 "+q)
             neg.append([q,clean(reason)])

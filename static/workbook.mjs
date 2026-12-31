@@ -3,8 +3,22 @@ const keys=['base','phrase','exact','harvest','expand','roots','tests'];
 const widths=[[26,72],[24,15,12,14,17,12,13,13,13,52],[43,13,14,12,56],[46,12,14,17,12,13,13,35],[38,23,16,19,14,12,13,32,40],[18,27,19,13,15,12,14,13,13],[47,61,26,27,16]];
 const cols=[[],['BCF','DEG','HI'],['BD','C',''],['BE','CDF','G'],['DEF','G',''],['CDF','EG','HI'],['','','']];
 const forms={1:['GDF','HDE','IFC'],3:['FCE','GCD'],5:['GEF','IFD']};
+// Older reports have no saved settings. Never borrow the active thresholds for them.
+const originalRules=Object.freeze({exactSpend:15,harvestClicks:20,harvestOrders:2,harvestSpend:20,attributeOrders:3});
+export function analysisRules(source,assert=()=>{}){
+  if(source==null)return originalRules;
+  assert(Object.keys(source).length===Object.keys(originalRules).length,'分析规则项数不符');
+  const result={};
+  for(const [key,initial] of Object.entries(originalRules)){
+    const value=source[key],ok=Number.isSafeInteger(value)&&value>0&&value<=100000;
+    assert(ok,'分析规则参数无效 '+key);
+    result[key]=ok?value:initial;
+  }
+  return result;
+}
 export function workbookSheets(s,p,assert=()=>{}){
 const {counts:n,total:t,roots,terms,negatives:neg}=s;
+const rules=analysisRules(p.rules,assert);
 const only=p.statisticsOnly===true||p.review?.mode==='statistics_only';
 // Never surface an unfinished review. The metrics and identified roots remain available.
 if(only)p={...p,phrase:[],exact:[],harvest:[],expand:[],tests:[]};
@@ -25,8 +39,11 @@ assert(p.categories && typeof p.categories==='object','缺少词根分类');
 assert(n.raw===n.active+n.negative_exact+n.negative_phrase && n.text+n.asin===n.active && Object.keys(terms).length===n.normalized,'明细行数不一致');
 // Archived plans predate the spend floor for harvested terms. Preserve their original decisions.
 const current=Object.hasOwn(p,'minHarvestSpend');
-const floor=(value,usd)=>Number.isFinite(value) && value>0 && (p.currency!=='USD' || value>=usd);
-if(current && p.minHarvestSpend>0)assert(floor(p.minHarvestSpend,20),'优质词收割金额参考值过低');
+const floor=(value,usd)=>Number.isFinite(value) && value>0 && (p.currency!=='USD' || (p.rules?value===usd:value>=usd));
+if(p.rules && p.currency==='USD'){
+  assert(p.minSpend===rules.exactSpend && p.minHarvestSpend===rules.harvestSpend,'报告金额与规则快照不符');
+}
+if(current && p.minHarvestSpend>0)assert(floor(p.minHarvestSpend,rules.harvestSpend),'优质词收割金额与规则不符');
 const hit=(q,r)=>(' '+q+' ').includes(' '+r+' ');
 const v10=p.policy==='dialogue-codex-v10';
 const v9=v10||p.policy==='dialogue-codex-v9';
@@ -61,14 +78,14 @@ for (const [q,note] of p.phrase) {
 for(const [q,note] of p.exact){
   const x=group(terms,q);
   assert(x.orders===0 && text(note),'精准否定须有零单实绩与本活动判断依据 '+q);
-  if(v8)assert(floor(p.minSpend,15) && Number.isFinite(x.spend) && x.spend>=p.minSpend,'精准否定花费未达到本期门槛 '+q);
+  if(v8)assert(floor(p.minSpend,rules.exactSpend) && Number.isFinite(x.spend) && x.spend>=p.minSpend,'精准否定花费未达到本期门槛 '+q);
   add(q);
   exact.push([q,x.clicks,x.spend,x.orders,note]);
 }
 for(const q of p.harvest){
   const x=group(terms,q);
-  assert(x.clicks>20 && x.orders>=2,'收割样本不足 '+q);
-  if(current)assert(floor(p.minHarvestSpend,20) && Number.isFinite(x.spend) && x.spend>=p.minHarvestSpend,
+  assert(x.clicks>rules.harvestClicks && x.orders>=rules.harvestOrders,'收割样本不足 '+q);
+  if(current)assert(floor(p.minHarvestSpend,rules.harvestSpend) && Number.isFinite(x.spend) && x.spend>=p.minHarvestSpend,
                     '优质词花费未达到本期收割门槛 '+q);
   add(q,'positive');
   const risk=v6?p.review?.conflicts?.[q]:null;
@@ -79,7 +96,7 @@ function combine(attrs,core=p.core){
   assert(text(core) && (new Set(attrs)).size===attrs.length,'核心词缺失或属性重复');
   for(const r of attrs){
     const x=group(roots,r);
-    assert(x.orders>=3 && (v6||text(p.categories[r])) && r!==core,'属性不足或重复 '+r);
+    assert(x.orders>=rules.attributeOrders && (v6||text(p.categories[r])) && r!==core,'属性不足或重复 '+r);
   }
   const q=[...attrs,core].join(' ');
   if(attrs.length!==1 || !p.harvest.includes(q))add(q,'positive');
@@ -109,6 +126,11 @@ base.push(['报告周期',p.period],['广告活动',p.campaign],['广告组',p.g
  ['CVR',t.cvr],['ACoS',t.acos],['CPA',t.cpa],[only?'统计口径':'判断原则',p.basis],
  ['站点及币种',p.market+' / '+p.currency],['已标记词组否定行数',n.negative_phrase],['有效 ASIN 行数',n.asin],
  ['归一后完整搜索词组数',n.normalized],['来源',p.source]);
+if(v10){
+  const revision=p.ruleRevision??1;
+  assert(Number.isSafeInteger(revision)&&revision>0&&(revision===1||!!p.rules),'规则版本或快照缺失');
+  base.push(['分析规则','V10 · R'+revision]);
+}
 // The site supplies a combined threshold note. Standalone skill plans may omit it.
 if(only){
   const message=p.review?.notice||p.notes?.[0]||'已汇总搜索词，模型复核未完成。';
@@ -117,11 +139,14 @@ if(only){
 }else{
 if(p.review?.provider==='Codex')base.push(['运营判断','Codex 根据原对话综合判断，表内实绩由程序计算核对。']);
 const stated=current && (p.notes||[]).some(note=>typeof note==='string'
-  && note.startsWith('精准否定') && note.includes('收割需超过 20 次点击、至少 2 单'));
+  && note.startsWith('精准否定') && note.includes('收割需超过 '+rules.harvestClicks+' 次点击、至少 '+rules.harvestOrders+' 单'));
 if(v8 && !stated && p.minSpend>0)base.push(['本次精准否定条件','零订单，花费至少 '+p.minSpend+' '+p.currency+'，参考约 20 次点击，结合活动 CPA 综合判断。']);
 if(!v8 && !stated && p.minClicks>0 && p.minSpend>0)base.push(['本次精准否定参考','零订单，约 '+p.minClicks+' 次点击，参考花费 '+p.minSpend+' '+p.currency+'，结合活动 CPA 判断。']);
-if(!stated && current && floor(p.minHarvestSpend,20)){
-  base.push(['本次优质词收割参考','点击超过 20 次，订单至少 2 单，花费至少 '+p.minHarvestSpend+' '+p.currency+'。以活动 CPA 为主，ACoS 辅助判断。']);
+if(!stated && current && floor(p.minHarvestSpend,rules.harvestSpend)){
+  base.push(['本次优质词收割参考','点击超过 '+rules.harvestClicks+' 次，订单至少 '+rules.harvestOrders+' 单，花费至少 '+p.minHarvestSpend+' '+p.currency+'。以活动 CPA 为主，ACoS 辅助判断。']);
+}
+if(p.rules&&!(p.notes||[]).some(note=>typeof note==='string'&&note.includes('用于拓词和组合的属性根至少 '+rules.attributeOrders+' 单'))){
+  base.push(['拓词属性条件','属性词根至少 '+rules.attributeOrders+' 单且 CPA 合理。词根词频展示不设订单门槛。']);
 }
 for(const note of (p.notes||[]))base.push(['复核说明',note]);
 }

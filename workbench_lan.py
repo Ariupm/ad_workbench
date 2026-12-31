@@ -5,6 +5,7 @@ import os
 import secrets
 import socket
 import tempfile
+import threading
 import time
 from contextlib import ExitStack
 from pathlib import Path
@@ -53,6 +54,7 @@ class AnalysisPolicy:
 class LanGateway:
     def __init__(self, port):
         self.port = port
+        self.tls = False
         self.interface = None
         self.allow_analysis = False
         self.failures = {}
@@ -94,7 +96,8 @@ class LanGateway:
 
     @property
     def url(self):
-        return f'http://{self.interface.ip}:{self.port}/' if self.interface else None
+        scheme = 'https' if self.tls else 'http'
+        return f'{scheme}://{self.interface.ip}:{self.port}/' if self.interface else None
 
     def classify(self, request):
         # Uvicorn proxy headers are disabled. Trust only the socket addresses.
@@ -107,7 +110,8 @@ class LanGateway:
             return 'local'
         if peer == '127.0.0.1' and host in local:
             return 'local'
-        if not self.interface or host != f'{self.interface.ip}:{self.port}':
+        if (not self.interface or host != f'{self.interface.ip}:{self.port}'
+                or request.url.scheme != ('https' if self.tls else 'http')):
             return None
         try:
             ip = ipaddress.IPv4Address(peer)
@@ -145,10 +149,10 @@ class LanGateway:
         sid = secrets.token_urlsafe(32)
         self.sessions[sid] = (ip, now + LIFETIME, secrets.token_urlsafe(32))
         response = JSONResponse({'ok': True})
-        response.set_cookie(COOKIE, sid, max_age=LIFETIME, httponly=True, samesite='strict')
+        response.set_cookie(COOKIE, sid, max_age=LIFETIME, httponly=True, samesite='strict', secure=self.tls)
         return response
 
-    async def route(self, request, call_next, root, local_key):
+    async def route(self, request, call_next, root, local_key, *, auth=None):
         scope = self.classify(request)
         if not scope:
             return fail(403, '访问地址或来源不在允许范围。')
@@ -156,7 +160,7 @@ class LanGateway:
         request.state.remote = remote
         host = request.headers['host']
         path, method = request.url.path, request.method
-        if request.headers.get('origin') not in (None, 'http://' + host):
+        if request.headers.get('origin') not in (None, request.url.scheme + '://' + host):
             return fail(403, '请从本站打开页面。')
         if method not in ('GET','HEAD'):
             length = request.headers.get('content-length', '')
@@ -174,6 +178,10 @@ class LanGateway:
                 return await call_next(request)
             return fail(401, '请先输入局域网访问码。')
         request.state.console_key = token
+        personal = path in ('/api/personal/login', '/api/personal/logout')
+        managing = path.startswith('/api/rule-admin/')
+        if remote and (personal or managing) and not self.tls:
+            return fail(403, '个人登录和规则管理仅允许使用 HTTPS。')
         if method == 'POST':
             provided = request.headers.get('x-console-key','')
             if not provided.isascii() or not secrets.compare_digest(provided,token):
@@ -181,13 +189,16 @@ class LanGateway:
             if remote:
                 if path == '/api/lan/logout':
                     self.sessions.pop(request.cookies.get(COOKIE), None)
-                    result = JSONResponse({'ok': True})
-                    result.delete_cookie(COOKIE)
+                    result = auth.logout(request) if auth else JSONResponse({'ok': True})
+                    result.delete_cookie(COOKIE, secure=self.tls)
                     return result
                 if path == '/api/analyze':
-                    if not self.allow_analysis:
+                    if not self.allow_analysis and not (auth and auth.user(request)):
                         return fail(403, '请先在本机的「局域网」面板开启远程分析。')
-                elif path != '/api/negatives/preview':
+                elif managing:
+                    if not auth or not auth.user(request):
+                        return fail(403, '需要有效的个人管理员登录。')
+                elif not personal and path != '/api/negatives/preview':
                     return fail(403, '此操作仅限本机。')
             elif self.interface and path == '/api/lan/access':
                 try:
@@ -225,11 +236,30 @@ class LanGateway:
             config = state/'lan.json'
             if allow_lan and config.is_file():
                 try:
-                    address = json.loads(config.read_text('utf-8-sig'))['address']
+                    settings = json.loads(config.read_text('utf-8-sig'))
+                    address = settings['address']
+                    self.tls = settings.get('https', False)
+                    if type(self.tls) is not bool:
+                        raise ValueError('invalid HTTPS setting')
                     self.configure(address, store=LanCodeStore(state), policy=AnalysisPolicy(state))
-                    listeners.append(listener(str(self.interface.ip)))
+                    lan_socket = listener(str(self.interface.ip))
+                    if self.tls:
+                        # Keep the launcher and loopback health check on HTTP. Do not
+                        # downgrade the LAN socket if the certificate cannot load.
+                        secure = uvicorn.Config(app, proxy_headers=False, access_log=False,
+                            log_level='warning', lifespan='off', ssl_certfile=str(state/'lan.crt'),
+                            ssl_keyfile=str(state/'lan.key'), ssl_keyfile_password='')
+                        secure.load()
+                        server = uvicorn.Server(secure)
+                        worker = threading.Thread(target=server.run, kwargs={'sockets':[lan_socket]},
+                                                  name='lan-https', daemon=True)
+                        worker.start()
+                        stack.callback(worker.join, 5)
+                        stack.callback(setattr, server, 'should_exit', True)
+                    else:
+                        listeners.append(lan_socket)
                 except (OSError,ValueError,KeyError,TypeError):
                     self.interface = None
-                    print('局域网未启动。请核对网卡、data/lan.json 与 data/lan-access 中原访问码的可读性。本机入口仍可使用。',flush=True)
+                    print('局域网未启动。请核对网卡、HTTPS 证书与局域网访问设置。',flush=True)
             config = uvicorn.Config(app, proxy_headers=False, access_log=False, log_level='warning')
             uvicorn.Server(config).run(sockets=listeners)

@@ -1,6 +1,12 @@
 """Use the same eligible attributes for both expansion modules, then review actual targets."""
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import runpy
+
+DEFAULT_RULES = runpy.run_path(str(Path(__file__).with_name("rule_defaults.py")))["DEFAULT_RULES"]
+
+
 def obj(**kw):
     return dict(type="object",properties=kw,required=list(kw),additionalProperties=False)
 
@@ -62,14 +68,14 @@ def reader(request,check,review_error,*,partial=False):
 ROOT_TASK=BOUNDARY+"""
 复原本次活动「词根词频」和「数据型拓词和人造组合共用的有效属性词根」两个不同层次的判断。候选是已汇总的真实词根，覆盖数代表包含这个词根的不同合并完整搜索词的数量，不能以订单替代词频。按本期规模、类目和实物独立判断，不套用别份报表的数值。
 第一步，站在运营角度看一张高频词根统计表。从所有候选中提炼本期能解释主要需求和效率的代表词根，写入 frequency。对比覆盖数、点击、花费和订单，兼顾相对突出的转化、CPA 及低效消耗。先看在不同买家表达中是否反复出现。不要把整份词库、同义近邻、商品长尾、相邻片段、偶然查询和每个出现过的品牌尺寸搬上表。多词属性、产品词及有独立含义的自然词序要完整保留；不同核心用语的量级、效率能解释需求时可以并列。关注可独立表达购买需求的基本含义。把完整属性、必要产品词和已拼好的拓词区分开。属性加产品词、两个独立属性相邻、完整成交查询或它们的变序有流量时，先分解到能独立说明需求的词根；只有合起来表达独立概念时才作为整体。不要把各场景加品类词、各卖点加品类词或成套长尾反复抄入词根表。注意保留有独立意义的自然短语、产品叫法和有单独分析价值的写法，不机械按长短删词。覆盖充足但零单或低效的根有分析价值也应展示。展示没有最低订单要求。分成清晰简短的中文类别，每个根归入一个类别。
-第二步，选一次两模块共用的高频有效属性 sources。用同一个池生成单属性和多属性词，不分别挑两套属性。看哪些功能、场景、规格、风格、卖点等最能代表本期购买需要，选择真实买家反复使用、数据量充分且 CPA 合理的高频有效属性。至少3单是必要条件，绝不能用它代替高频和有效性。优先量大且有效的方向，再看较小数据有没有清楚的独立需求、较好的 CPA 和适用商品依据可以补充。结合完整成交查询识别重复别名、单个订单来源集中、混合配色、其他商品或规格、泛词与残缺片段。不能仅凭低 CPA 或可能存在别的变体就提成组合属性。实物依据不够、数据太少时可以跳过。以上是综合考虑，不硬性要求在标题中出现或一定有几次独立成交。
+第二步，选一次两模块共用的高频有效属性 sources。用同一个池生成单属性和多属性词，不分别挑两套属性。看哪些功能、场景、规格、风格、卖点等最能代表本期购买需要，选择真实买家反复使用、数据量充分且 CPA 合理的高频有效属性。至少{attributeOrders}单是必要条件，绝不能用它代替高频和有效性。优先量大且有效的方向，再看较小数据有没有清楚的独立需求、较好的 CPA 和适用商品依据可以补充。结合完整成交查询识别重复别名、单个订单来源集中、混合配色、其他商品或规格、泛词与残缺片段。不能仅凭低 CPA 或可能存在别的变体就提成组合属性。实物依据不够、数据太少时可以跳过。以上是综合考虑，不硬性要求在标题中出现或一定有几次独立成交。
 core 是本期选定的必要核心产品词，coreReason 是其依据。不能把 core 本身当成属性；注意识别具有独立含义的花型、风格、功能等，即使它常和产品词一起被搜索，也要按它实际表达的需求判断。如果主属性与产品词组合后常用于描述商品，更要关注其作为组合基础的价值。对有独立需求及合理 CPA 的较小方向，商品颜色、风格等需要确认时可注明核实条件，未出现在标题不等于不适用。多词根是一个整体。各词从 rootData 原样复制，入池的每个属性同时列入 frequency 以便核实依据。给每个属性具体说明其流量、成本、商品条件或补充价值，summary 说明主需求、可补充及有代表性的未入选原因，避免抄表。不要预设类目、词或数量，数据不足可返回空。
 商品实际属性必须相符。相邻品类、不同花型等即使有成交，也不能因转化好就将不符的属性用于拓词。区分已知不符和需核实的条件。实际具备相应规格、颜色或风格时才可以投的补充方向，明确核实条件，tier 填条件补充。已知不符的不要转入条件补充。数据充分的标主推，较小但适合的标补充。
 negativeRoots 是本期已判低效的词组否定词根，不作拓词来源。只判断属性本身，不因某个长尾低效就否定整个属性。各完整投放词的历史表现与否定冲突由下一步逐项复核。"""
-def root_evidence(stats,labels,titles,currency):
+def root_evidence(stats,labels,titles,currency,min_orders=DEFAULT_RULES["attributeOrders"]):
     roots=stats['roots']
     # All independently identified roots, plus every order-eligible span for context.
-    data=[q for q,m in roots.items() if q in labels or m['orders']>=3]
+    data=[q for q,m in roots.items() if q in labels or m['orders']>=min_orders]
     data.sort(key=lambda q:(-roots[q]['coverage'],-roots[q]['clicks'],q))
     return dict(total=stats['total'],currency=currency,titles=titles,format=FIELDS,
                 rootData=[line(q,roots[q]) for q in data],
@@ -78,7 +84,8 @@ def root_evidence(stats,labels,titles,currency):
 def select_roots(stats,plan,titles,ask,progress):
     progress('按覆盖与成交表现提炼代表词根，为两个拓词模块选出同一批有效属性')
     labels=plan.get("rootLabels",plan["categories"])
-    data=root_evidence(stats,labels,titles,plan["currency"])
+    min_orders=plan.get("rules",DEFAULT_RULES)["attributeOrders"]
+    data=root_evidence(stats,labels,titles,plan["currency"],min_orders)
     data.update(core=plan["core"],coreReason=plan.get("coreReason",""),negativeRoots=list(dict(plan["phrase"])))
     candidates={r[0] for r in data['rootData']}
     partial='incomplete' in plan
@@ -105,8 +112,8 @@ def select_roots(stats,plan,titles,ask,progress):
             q=_word(row.get('term')) if partial else row['term'].strip().casefold()
             reason=_text(row.get('reason'))
             tier=row.get('tier')
-            if q==plan['core'] or q not in selected or stats['roots'][q]['orders']<3 or not reason:
-                if not partial:raise ValueError('核对属性词根的词频依据、说明和至少3单条件 '+q)
+            if q==plan['core'] or q not in selected or stats['roots'][q]['orders']<min_orders or not reason:
+                if not partial:raise ValueError(f'核对属性词根的词频依据、说明和至少{min_orders}单条件 '+q)
                 dropped=True
                 continue
             if tier not in TIERS:
@@ -131,7 +138,8 @@ def select_roots(stats,plan,titles,ask,progress):
         schema=obj(frequency=many(obj(category=STR,terms=many(word))),
                    sources=many(obj(term=word,reason=STR,tier=dict(type="string",enum=list(TIERS)))),
                    summary=STR)
-    result=ask(ROOT_TASK+"\n只在 summary 和 reason 中写分析。词根字段只复制 rootData 第一列的原文。",data,schema,decode)
+    task=ROOT_TASK.format(attributeOrders=min_orders)
+    result=ask(task+"\n只在 summary 和 reason 中写分析。词根字段只复制 rootData 第一列的原文。",data,schema,decode)
     if partial and result is None:
         plan['incomplete'].extend(('词根词频','数据型拓词','人造组合测试'))
         return {q:v for q,v in labels.items() if q in candidates},{},{},''

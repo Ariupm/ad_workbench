@@ -17,6 +17,18 @@ class Isolation(unittest.TestCase):
             self.assertEqual(site_config.read_instance(Path(td))[:2], (False, 8880))
         self.assertEqual(engine.SCRIPT.resolve().parent, Path(__file__).resolve().parents[1]/'analysis')
 
+    def test_feature_worktree_can_use_a_separate_development_port(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root/'data').mkdir()
+            path = root/'data'/'instance.json'
+            path.write_text(json.dumps(dict(mode='development', development_port=8881)))
+            self.assertEqual(site_config.read_instance(root)[:2], (False, 8881))
+            for invalid in (8879, 8900, '8881', False):
+                path.write_text(json.dumps(dict(mode='development', development_port=invalid)))
+                with self.assertRaises(ValueError):
+                    site_config.read_instance(root)
+
     def test_live_config_not_accepted_in_git_tree(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
