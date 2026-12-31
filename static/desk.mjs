@@ -18,15 +18,62 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
    return `<div class="rdLine${changed?' rdChanged':''}"><span>${names[k]}</span><b>${changed?'<del>'+format(k,before[k])+'</del> → ':''}${format(k,after[k])}</b></div>`
  }).join('');
  const fail=error=>{if(active()){toast(error.message);checkPersonal()}};
- root.innerHTML=`<div class="rdHead rdCaption"><span>${esc(user)} · 规则管理员　同一专属码可查看此前对话，生效的门槛适用于所有活动。</span>
-    <div class="actions">${action('overview','查看筛选速查','link')}${action('refresh','刷新','sm')}</div></div>`+
-   `<div class="rdGrid"><section class="panel rdChat"><div class="rdHead"><h2>${ico('book',17)} 需求对话</h2><span class="muted">只读 Codex CLI</span></div>
+ root.innerHTML=`<div class="rdHead rdCaption"><h2>${ico('spark',19)}规则助手</h2>
+   <div class="actions"><button data-rule="refresh" title="刷新" aria-label="刷新对话">${ico('reload',16)}</button>
+   <button data-rule="hide" title="收起规则助手" aria-label="收起规则助手">${ico('right',18)}</button></div></div>
+   <div class="rdTabs" role="group" aria-label="助手内容">
+     <button data-view="chat" aria-pressed="true">需求对话</button>
+     <button data-view="versions" aria-pressed="false">规则版本</button>
+     <button data-view="source" aria-pressed="false">原对话摘要</button>
+   </div>
+   <div class="rdGrid"><section class="rdChat" data-pane="chat">
    <div class="rdMessages" role="log" aria-label="本人对话记录">正在加载对话…</div>
-   <form class="rdCompose"><textarea required maxlength="1600" rows="3" aria-label="需求" placeholder="例如，收割最低花费调到 25 美元，其他条件不变。"></textarea>
-   <div class="rdFoot"><small>发送会使用部署机的 Codex 额度。请勿输入账号凭据或客户隐私。</small><button class="primary" disabled>发送</button></div></form></section>
-   <aside><div class="rdReview"></div><section class="panel rdCard"></section>
-   <section class="panel rdTimeline"></section><section class="panel rdSource"></section></aside></div>`;
+   <form class="rdCompose"><textarea required maxlength="1600" rows="2" aria-label="需求" placeholder="例如，收割最低花费调到 25 美元，其他条件不变。"></textarea>
+   <div class="rdFoot"><small>使用部署机的 Codex 额度，请勿输入敏感信息。</small><button class="primary" disabled>发送</button></div></form></section>
+   <div class="rdReview" data-pane="review" hidden></div>
+   <div data-pane="versions" hidden><section class="rdCard"></section><section class="rdTimeline"></section></div>
+   <div data-pane="source" hidden><section class="rdSource"></section>
+   <small>${esc(user)} · 同一专属码可查看此前的对话。确认的规则适用于全部活动。</small></div></div>`;
  const log=$('.rdMessages'),form=$('.rdCompose'),input=$('textarea'),send=$('.rdCompose button');
+ const launcher=main.parentElement.querySelector('.rdLauncher');
+ const shade=main.parentElement.querySelector('.rdShade');
+ const narrow=matchMedia('(max-width: 1023px)');
+ const background=[document.querySelector('header'),document.querySelector('#main>.heading'),document.querySelector('.guideLayout')];
+ const events={signal:lifetime.signal};
+ function fit(){
+   if(!main.hidden&&!narrow.matches){
+     const top=Math.max(14,main.parentElement.getBoundingClientRect().top);
+     main.style.setProperty('--desk-top',Math.round(top)+'px')
+   }
+ }
+ function layout(){
+   const drawer=!main.hidden&&narrow.matches;
+   shade.hidden=!drawer;
+   for(const block of background)if(block)block.inert=drawer;
+   main.setAttribute('role',drawer?'dialog':'complementary');
+   if(drawer)main.setAttribute('aria-modal','true');else main.removeAttribute('aria-modal');
+   fit()
+ }
+ function toggle(open){
+   main.hidden=!open;launcher.hidden=open;
+   launcher.setAttribute('aria-expanded',String(open));
+   layout();
+   if(!open)launcher.focus({preventScroll:true});
+   else if(narrow.matches)$('[data-rule="hide"]').focus({preventScroll:true})
+ }
+ function view(name){
+   for(const item of root.querySelectorAll('[data-pane]'))item.hidden=item.dataset.pane!==name;
+   for(const tab of root.querySelectorAll('[data-view]'))tab.setAttribute('aria-pressed',String(tab.dataset.view===name));
+   if(name==='review')$('.rdReview').scrollTop=0;
+   if(name==='chat')log.scrollTop=log.scrollHeight
+ }
+ window.addEventListener('scroll',fit,{...events,passive:true});
+ window.addEventListener('resize',layout,events);
+ const observer=new ResizeObserver(fit);observer.observe(document.querySelector('header'));observer.observe(main.parentElement);
+ shade.addEventListener('click',()=>toggle(false),events);
+ document.addEventListener('keydown',e=>{
+   if(e.key==='Escape'&&!main.hidden&&!e.isComposing)toggle(false)
+ },events);
  function renderTurn(turn,latest){
   const a=turn.answer;
   let body=!a?'<span class="spin"></span> 正在等待 Codex 回复…':esc(a.reply);
@@ -35,7 +82,7 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
    const base=state.versions.find(v=>v.revision===turn.base)?.settings;
    const valid=latest&&turn.base===state.ruleRevision;
    body+=`<div class="rdInset"><b>参数草案 · 基于 R${turn.base}</b><p>${esc(a.reason)}</p>${base?diff(base,a.target):''}
-    ${valid?action('preview','选择报告并试算','soft',turn.id):'<small>历史草案，请以右侧生效版本为准。</small>'}</div>`
+    ${valid?action('preview','选择报告并试算','soft',turn.id):'<small>这是历史草案，当前门槛见「规则版本」。</small>'}</div>`
   }
   if(a?.kind==='error')body+=`<br>${action('retry','取回问题','sm',turn.id)}`;
   return `<article><div class="rdWho">我　${esc(day(turn.created))}</div><div class="rdBubble mine">${esc(turn.message)}</div>
@@ -48,7 +95,7 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
   log.innerHTML=(all.length>=25&&all[0].id>1?action('older','加载更早对话','sm'):'')+
     (all.map((t,i)=>renderTurn(t,i===all.length-1)).join('')||
       `<div class="rdIntro"><h2>想调整哪一条分析规则？</h2><p>讨论后先用同一份报告对照入围变化，再决定是否启用。聊天内容不会直接修改规则或广告。</p>
-      ${action('hint','解释精否和收割的点击条件','soft','精否的 20 次点击和收割的 20 次点击有什么区别？')}
+      ${action('hint','解释精否和收割的点击条件','soft','当前精否和收割对点击次数的要求有什么区别？')}
       ${action('hint','试调收割门槛','soft','将全部活动的优质词收割最低花费改为 25 美元，保留其他门槛，先给我草案。')}</div>`);
   log.scrollTop=log.scrollHeight;
   send.disabled=Boolean(pending);send.textContent=pending?'回复中…':'发送';
@@ -58,7 +105,7 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
    `<div class="rdVersion"><b>R${v.revision}　${esc(v.username)}</b>　<small>${esc(day(v.created))}</small><p>${esc(v.reason)}</p>
     <details><summary>查看门槛</summary>${diff(versions[i+1]?.settings||v.settings,v.settings)}</details>
     ${i&&Object.keys(names).some(k=>rules[k]!==v.settings[k])?action('rollback','预览回退','sm',v.revision):''}</div>`).join('')}</details>`;
-  $('.rdSource').innerHTML=source?`<details><summary>原对话摘要 · ${source.turns} 轮</summary>
+  $('.rdSource').innerHTML=source?`<details open><summary>原对话摘要 · ${source.turns} 轮</summary>
     <a href="${esc(source.url)}" rel="noreferrer" target="_blank">${esc(source.title)} ↗</a>
     <small>本地摘要，不自动同步网页后续对话。</small>${source.notes.map(n=>'<p>'+esc(n)+'</p>').join('')}</details>`:
     '<small>此实例未载入原对话摘要。讨论将参考当前规则和最近对话。</small>';
@@ -81,7 +128,10 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
   updateRuleGuide(data);earlier=keep;state=data;draw();
   if(!scroll)log.scrollTop=position
  }
- function clearPreview(){preview=null;$('.rdReview').replaceChildren()}
+ function clearPreview(){
+  preview=null;$('.rdReview').replaceChildren();
+  if(!$('.rdReview').hidden)view('chat')
+ }
  function selectSample(kind,id){
   clearPreview();
   const version=kind==='rollback';
@@ -90,7 +140,7 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
     <small>仅在本机复用已合并数据，不调模型、不写入分析记录。</small>
     <div class="actions">${action('compare','开始试算','primary',id)}${action('cancel','取消')}</div></div>`;
   const sel=$('.rdReview select');sel.dataset.type=version?'rollback':'draft';sel.value=reportId;
-  $('.rdReview').scrollIntoView({block:'nearest'})
+  view('review')
  }
  function showPreview(p){
   preview=p;
@@ -101,7 +151,7 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
     <small>${p.missingRate?'汇率缺失，金额相关分组无法核实。':''}此处只比数字门槛。词段还需筛选有效属性，最终建议须经过语义、CPA 和覆盖复核。</small>
     <form class="rdConfirm"><label class="rdAck"><input type="checkbox" required>确认应用于全部活动之后新提交的分析。保留在途任务和历史报告，不提交广告。</label>
     <small>预览有效期为 5 分钟，过期后请重新试算。</small><div class="actions"><button type="submit" class="primary">确认生效</button>${action('cancel','返回讨论')}</div></form></div>`;
-  $('.rdReview').scrollIntoView({block:'nearest'})
+  view('review')
  }
  async function run(fn){
   if(busy)return;busy=true;
@@ -111,11 +161,13 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
   }finally{busy=false}
  }
  root.addEventListener('click',e=>{
+  const tab=e.target.closest('button[data-view]');
+  if(tab&&!busy){clearPreview();view(tab.dataset.view);return}
   const b=e.target.closest('button[data-rule]');if(!b)return;
+  if(b.dataset.rule==='hide'){toggle(false);return}
   const {rule:key,id}=b.dataset;
   run(async()=>{
    if(key==='cancel')return clearPreview();
-   if(key==='overview'){document.getElementById('guide-overview')?.scrollIntoView({block:'start'});return}
    if(key==='refresh'){clearPreview();await refresh();return}
    if(key==='hint'){input.value=id;input.focus();return}
    if(key==='older'){
@@ -161,7 +213,8 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
  });
  input.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.isComposing)form.requestSubmit()});
  refresh().catch(fail);
- const close=()=>{lifetime.abort();clearTimeout(timer);root.remove()};
+ const close=()=>{main.hidden=true;layout();observer.disconnect();lifetime.abort();clearTimeout(timer);root.remove()};
+ close.toggle=toggle;
  close.refresh=()=>{clearPreview();refresh().catch(fail)};
  return close
 }

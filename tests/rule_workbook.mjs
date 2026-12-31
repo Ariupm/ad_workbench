@@ -79,6 +79,8 @@ run("cfg.canManageRules=false;showRules('assistant')");
 assert.doesNotMatch(mock.innerHTML,/ruleDeskMount|规则助手/);
 run("cfg.canManageRules=true;showRules('assistant')");
 assert.match(mock.innerHTML,/ruleDeskMount/);
+assert.match(mock.innerHTML,/class="rulesWorkspace"><div class="guideLayout currentGuide"[\s\S]*class="guideList"[\s\S]*class="rdLauncher"[\s\S]*<aside id="ruleDeskMount"/);
+assert.doesNotMatch(mock.innerHTML.split('class="rulesWorkspace"')[0],/data-do="ruleDesk"/);
 run("route='rules';updateRuleGuide({ruleRevision:3,rules:{...cfg.rules,harvestSpend:25}})");
 assert.match(mock.textContent,/R3/);
 assert.match(mock.innerHTML,/花费 ≥ 25 美元/);

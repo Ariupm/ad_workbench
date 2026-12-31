@@ -735,15 +735,16 @@ function showRules(key,refreshOnly=false){
  const sections=active==='changelog'?guideChangelog():guideOverview(rules)+list;
  if(refreshOnly){
    $('.ruleEdition').textContent=edition;
+   $('.guideMenu').innerHTML=links;
    $('.guideList').innerHTML=sections;
    return
  }
- const open=cfg.canManageRules&&key==='assistant';
- const assistant=cfg.canManageRules?btn('ruleDesk',open?'收起规则助手':'规则助手','book',open?'soft':'primary'):'';
- main.innerHTML=heading('分析规则 <span class="ruleEdition">'+edition+'</span>','程序核算指标，Codex 结合本期数据复核。已取得明细但模型复核未完成时，报告标注「仅统计」，不提供操作建议。历史报告保留当时的规则和结论。',assistant+btn('home','返回广告组合','back'))+
-   (open?'<div id="ruleDeskMount"></div>':'')+
+ const sidebar=cfg.canManageRules?`<button type="button" class="rdLauncher" data-do="ruleDesk" aria-controls="ruleDeskMount" aria-expanded="false">${ico('spark',18)}规则助手</button>
+   <div class="rdShade" data-do="ruleDesk" hidden></div>
+   <aside id="ruleDeskMount" aria-label="规则助手" hidden></aside>`:'';
+ main.innerHTML=heading('分析规则 <span class="ruleEdition">'+edition+'</span>','程序核算指标，Codex 结合本期数据复核。已取得明细但模型复核未完成时，报告标注「仅统计」，不提供操作建议。历史报告保留当时的规则和结论。',btn('home','返回广告组合','back'))+
    (!current?note('服务版本与本页不同。请在报告内查看生成时使用的规则。',true):'')+
-   '<div class="guideLayout currentGuide"><aside class="panel guideMenu" aria-label="按模块查看规则">'+links+'</aside><div class="guideList">'+sections+'</div></div>';
+   '<div class="rulesWorkspace"><div class="guideLayout currentGuide"><aside class="panel guideMenu" aria-label="按模块查看规则">'+links+'</aside><div class="guideList">'+sections+'</div></div>'+sidebar+'</div>';
  if(key===active)$('#guide-'+active).scrollIntoView({block:'start'})
 }
 
@@ -962,10 +963,28 @@ async function checkPersonal(){
  }catch{if($('#ruleDeskMount'))toast('正在等待工作台恢复连接。')}
 }
 let stopDesk;
+async function toggleRuleDesk(open){
+ const mount=$('#ruleDeskMount');
+ if(!mount||!cfg.canManageRules)return;
+ if(open&&!stopDesk){
+   const desk=await import('/api/rule-admin/desk.mjs');
+   if(!mount.isConnected||stopDesk)return;
+   stopDesk=desk.openDesk({main:mount,api,esc,toast,ico,user:cfg.ruleAdmin,checkPersonal,updateRuleGuide})
+ }
+ stopDesk?.toggle(open)
+}
 async function navigate(){
+ const [r,id]=location.hash.slice(1).split('/');
+ // Let the guide change sections without discarding the conversation or a pending preview.
+ if(route==='rules'&&r==='rules'&&$('.guideList')){
+   showRules(id,true);
+   if(id==='assistant')await toggleRuleDesk(true);
+   const target=id&&document.getElementById('guide-'+id);
+   if(target)target.scrollIntoView({block:'start'});else window.scrollTo(0,0);
+   await checkPersonal();return
+ }
  stopDesk?.();stopDesk=null;
  const v=++seq;dlg.close();preview=null;
- const [r,id]=location.hash.slice(1).split('/');
  route=['history','events','job','report','rules'].includes(r)?r:'home';
  controls();window.scrollTo(0,0);
  main.innerHTML=loading('正在加载…');
@@ -980,10 +999,7 @@ async function navigate(){
    if(v===seq&&active)$('#campaigns')?.parentElement?.closest('tr')?.previousElementSibling?.scrollIntoView({block:'start'})
  }else if(route==='rules'){
    showRules(id);
-   if(cfg.canManageRules&&id==='assistant'){
-     const desk=await import('/api/rule-admin/desk.mjs');if(v!==seq)return;
-     stopDesk=desk.openDesk({main:$('#ruleDeskMount'),api,esc,toast,heading,ico,user:cfg.ruleAdmin,checkPersonal,updateRuleGuide})
-   }
+   if(cfg.canManageRules&&id==='assistant')await toggleRuleDesk(true);
  }
  else if(route==='job'){await waitJob(id)}
  else if(route==='report'){
@@ -1007,7 +1023,7 @@ function rerenderHome(force=false){
 async function action(b){
  const a=b.dataset.do,v=b.dataset.v;
  if(a==='personal')return personalLogin();
- if(a==='ruleDesk'){location.hash=$('#ruleDeskMount')?'rules':'rules/assistant';return}
+ if(a==='ruleDesk')return toggleRuleDesk($('#ruleDeskMount')?.hidden);
  if(a==='personalOut'){await api('personal/logout',{});accountBus?.postMessage('changed');location.replace('#rules');location.reload();return}
  if(a==='lanPanel')return lanPanel();
  if(a==='lanPolicy')return lanPanel(v);

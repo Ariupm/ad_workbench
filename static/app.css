@@ -199,33 +199,75 @@ dialog:has(#sourceDialog),dialog:has(#auditPanel){width:min(1160px,95vw)}
 .top:has([data-do="personalOut"]),.top:has([data-do="personal"]){height:auto;min-height:68px;flex-wrap:wrap;gap:14px}
 .top:has([data-do="personalOut"]) nav,.top:has([data-do="personal"]) nav{min-height:48px;gap:12px}
 .top:has([data-do="personalOut"]) #secure{flex-wrap:wrap;gap:7px}
-.rdCaption{font-size:13px;color:var(--muted);margin-bottom:13px;flex-wrap:wrap}
-.heading:has([data-do="ruleDesk"]){flex-wrap:wrap}.heading:has([data-do="ruleDesk"])>div:first-child{flex:1 1 520px}
 .personalForm{display:grid;gap:15px}.personalForm label,.rdReview label{display:grid;gap:6px;font-size:13px}
 .personalForm input,.rdReview select,.rdCompose textarea{border:1px solid #d5dce8;border-radius:8px;width:100%;min-width:0;padding:9px 12px;font:inherit;color:var(--ink);background:white}
 #personalError{color:#b33239;font-size:13px}#personalError:empty{display:none}
-.rdGrid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(335px,1fr);align-items:start;gap:20px}
-.rdGrid aside{min-width:0}.rdGrid aside .panel{padding:19px 22px;overflow-wrap:anywhere}
+/* The guide and its assistant share a row. The assistant scrolls independently. */
+.rulesWorkspace [hidden]{display:none!important}
+.rdLauncher{position:fixed;right:0;top:45%;z-index:12;writing-mode:vertical-rl;letter-spacing:2px;gap:9px;height:auto;padding:16px 10px;border-radius:12px 0 0 12px;background:var(--main);border-color:var(--main);color:#fff;box-shadow:0 4px 14px #3028a62b}
+.rdLauncher:hover{background:#3e38bf;color:white}
+#ruleDeskMount{min-width:0;position:sticky;top:14px;height:calc(100dvh - var(--desk-top,160px) - 14px);min-height:min(390px,90dvh);background:white;border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 4px 16px #29336008}
+.ruleDesk{height:100%;display:flex;flex-direction:column}
+.rdCaption{padding:12px 16px 5px 19px}.rdCaption h2{display:flex;align-items:center;gap:3px}
+.rdCaption .actions{gap:3px}.rdCaption button{height:31px;width:31px;padding:0;border:0;color:var(--muted)}
+.rdCaption button:hover{background:var(--tint);color:var(--main)}
+.rdTabs{display:flex;gap:20px;padding:0 19px;border-bottom:1px solid var(--line)}
+.rdTabs button{font-size:13px;padding:0 0 1px;height:42px;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted)}
+.rdTabs button[aria-pressed=true]{color:var(--main);font-weight:600;border-bottom-color:currentColor}
+.rdGrid{flex:1;min-height:0}
+.rdGrid [data-pane]{height:100%;min-width:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;padding:18px}
+.rdGrid [data-pane].rdChat{padding:0;overflow:hidden;display:flex;flex-direction:column}
+.rdGrid .rdReview .panel{margin:0;border:0;box-shadow:none;border-radius:0}
+.rdCard,.rdTimeline,.rdSource{padding-bottom:17px}
+.rdGrid .rdHead h2{font-size:15px}
+.rdGrid select{max-width:100%}.rdGrid .actions{flex-wrap:wrap}
+@media(min-width:1024px){
+ main.wrap:has(#ruleDeskMount:not([hidden])){width:min(1640px,95%)}
+ .rulesWorkspace:has(#ruleDeskMount:not([hidden])){display:grid;grid-template-columns:minmax(0,1fr) clamp(340px,29vw,438px);gap:18px;align-items:start}
+ .rulesWorkspace:has(#ruleDeskMount:not([hidden])) .currentGuide{grid-template-columns:clamp(148px,13vw,196px) minmax(0,1fr);min-width:0;gap:16px;max-width:none}
+ .rulesWorkspace:has(#ruleDeskMount:not([hidden])) .guideMenu{padding:10px 7px}
+ .rulesWorkspace:has(#ruleDeskMount:not([hidden])) .guideMenu a{padding:8px;font-size:13px;gap:5px}
+ .rulesWorkspace:has(#ruleDeskMount:not([hidden])) .guideList{container-type:inline-size}
+}
+@container (max-width:795px){
+ .currentGuide .guideItem{padding:19px 18px 10px}
+ .ruleTable thead th:first-child{width:116px}.ruleTable thead th:nth-child(2){width:92px}
+ .ruleTable :is(th,td){padding:10px 8px;font-size:13px}
+ .currentGuide .guideBody>div{grid-template-columns:92px minmax(0,1fr)}
+}
+@container (max-width:565px){
+ .ruleTable{border:none}
+ .ruleTable table,.ruleTable tbody,.ruleTable tr,.ruleTable th{display:block;width:100%}
+ .ruleTable thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+ .ruleTable tbody tr{border-top:1px solid var(--line);padding:9px 0}
+ .ruleTable tbody th{border:0;padding:0 0 3px}
+ .ruleTable tbody td{display:grid;grid-template-columns:4.5em minmax(0,1fr);gap:7px;border:0;padding:2px 0}
+ .ruleTable tbody td:before{content:attr(data-field);font-weight:400;color:#616e85}
+}
+@media(max-width:1023px){
+ body:has(.rdShade:not([hidden])){overflow:hidden}
+ .rdShade{position:fixed;inset:0;background:#14233b55;z-index:70}
+ #ruleDeskMount{position:fixed;inset:0 0 0 auto;width:min(420px,96vw);height:100dvh;z-index:71;border:0;border-radius:14px 0 0 14px;box-shadow:-8px 0 34px #18234d20;padding-bottom:env(safe-area-inset-bottom)}
+ .rdTabs{gap:14px;padding:0 14px}
+}
 .rdHead,.rdFoot,.rdLine{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .rdHead h2 svg{margin-right:6px;color:var(--main)}.rdGrid small,.rdWho{font-size:12px;color:var(--muted);line-height:1.7}
 .rdGrid small{white-space:normal;overflow-wrap:anywhere;background:transparent;font-weight:400;padding:0;min-width:0}
 .rdGrid .rdChanged del{white-space:nowrap}.rdFoot small{flex:1 1 auto}
-.rdChat{position:sticky;top:14px;display:flex;flex-direction:column;height:clamp(510px,calc(100dvh - 225px),850px)}
-.rdChat .rdHead{padding:17px 23px;border-bottom:1px solid var(--line)}
-.rdMessages{padding:22px;flex:1;overflow:auto;overscroll-behavior:contain}
-.rdIntro{margin:6% auto;max-width:490px;line-height:1.8}
-.rdIntro h2{font-size:21px}.rdIntro p{margin:9px 0 17px;color:var(--muted)}.rdIntro button{margin:0 9px 9px 0}
-.rdCompose{margin:0 20px 19px}.rdCompose textarea{resize:vertical;display:block;max-height:180px;line-height:1.65}
+.rdMessages{padding:18px;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.rdIntro{margin:10% auto;max-width:380px;line-height:1.8}
+.rdIntro h2{font-size:18px}.rdIntro p{margin:9px 0 17px;color:var(--muted)}.rdIntro button{margin:0 9px 9px 0}
+.rdCompose{margin:0 15px 15px}.rdCompose textarea{resize:vertical;display:block;max-height:180px;line-height:1.65}
 .rdCompose textarea:focus{outline:2px solid #b7b4fb}.rdFoot{margin-top:10px}.rdFoot button{min-width:86px}
-.rdWho:first-child{text-align:right}.rdBubble{border-radius:4px 12px 12px 12px;background:#f6f8fb;white-space:pre-wrap;overflow-wrap:anywhere;padding:13px 16px;margin:5px 7% 20px 0;line-height:1.8}
+.rdWho:first-child{text-align:right}.rdBubble{font-size:13px;border-radius:4px 12px 12px 12px;background:#f6f8fb;white-space:pre-wrap;overflow-wrap:anywhere;padding:13px 16px;margin:5px 0 17px 0;line-height:1.8}
 .rdBubble.mine{margin-right:0;margin-left:auto;max-width:88%;width:fit-content;background:var(--tint);color:#343389;border-radius:12px 4px 12px 12px}
 .rdInset{margin-top:13px;border:1px solid var(--line);border-radius:9px;padding:14px;background:white;white-space:normal}.rdInset p{margin:6px 0;white-space:pre-wrap}
-.rdInset button,.rdVersion button,.rdReview .actions,.rdGrid aside small,.rdReview label{margin-top:11px}.rdLine{padding:9px 0;border-bottom:1px solid #edf0f5;font-size:13px}
+.rdInset button,.rdVersion button,.rdReview .actions,.rdGrid small,.rdReview label{margin-top:11px}.rdLine{padding:9px 0;border-bottom:1px solid #edf0f5;font-size:13px}
 .rdLine del{color:var(--muted);font-weight:400}.rdChanged{color:var(--main);background:#f6f5ff}.rdLine b{white-space:nowrap}
-.rdGrid summary{font-weight:600}.rdGrid aside small,.rdSource a{display:block}.rdSource a{margin-top:12px}
+.rdGrid summary{font-weight:600}.rdGrid small,.rdSource a{display:block}.rdSource a{margin-top:12px}
 .rdSource p,.rdVersion p,.rdReview p{font-size:13px;margin-top:9px;line-height:1.7}
 .rdVersion{border-top:1px solid var(--line);padding:12px 0;margin-top:9px}.rdVersion details,.rdDelta{margin-top:7px;font-size:13px;color:#526181}
 .rdReview .panel{border-color:#c9c8fc}.rdReview select{padding:5px}.rdReview h3{font-size:14px}.rdReview .rdAck{display:flex;align-items:flex-start;margin:13px 0}
-.rdConfirm{border-top:1px solid var(--line);margin-top:14px}.rdGrid .actions{flex-wrap:wrap}
-@media(max-width:940px){.rdGrid{display:block}.rdChat{position:static;height:clamp(490px,68dvh,680px)}.rdMessages{padding:15px}.rdCompose{margin:0 14px 14px}.rdGrid aside .panel{padding:15px}.rdBubble{margin-right:0}.top:has([data-do="personalOut"]),.top:has([data-do="personal"]){gap:8px}}
+.rdConfirm{border-top:1px solid var(--line);margin-top:14px}.rdFoot small{margin-top:0;line-height:1.5}
+@media(max-width:940px){.rdMessages{padding:15px}.rdCompose{margin:0 14px 14px}.rdBubble{margin-right:0}.top:has([data-do="personalOut"]),.top:has([data-do="personal"]){gap:8px}}
 @media(max-width:620px){.rdFoot small{font-size:11px}.rdLine{flex-wrap:wrap}.rdBubble{padding:12px}.rdInset{padding:10px}}
