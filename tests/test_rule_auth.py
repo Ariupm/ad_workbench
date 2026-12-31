@@ -61,14 +61,17 @@ class TestRuleAuth(unittest.TestCase):
         self.clock.monotonic.return_value += auth.WINDOW + 1
         self.assertEqual(self.auth.login(request(), self.code).status_code, 200)
 
-    def test_lan_requires_https_and_current_gateway_session(self):
+    def test_lan_requires_current_gateway_session_and_honors_scheme(self):
         lan = dict(peer='192.168.0.3', remote=True)
-        self.assertEqual(self.auth.login(request(**lan), self.code).status_code, 403)
+        self.assertEqual(self.auth.login(request(key='', **lan), self.code).status_code, 403)
+        self.assertEqual(self.auth.login(request(peer=lan['peer']), self.code).status_code, 403)
+        self.assertEqual(self.auth.login(request(**lan), self.code).status_code, 200)
         lan['scheme'] = 'https'
         self.assertEqual(self.auth.login(request(key='', **lan), self.code).status_code, 403)
         response = self.auth.login(request(**lan), self.code)
         self.assertIn('Secure', response.headers['set-cookie'])
         sid = cookie(response)
+        self.assertIsNone(self.auth.user(request(sid, peer=lan['peer'], remote=True)))
         self.assertIsNotNone(self.auth.user(request(sid, **lan)))
         self.assertIsNone(self.auth.user(request(sid, key='other', **lan)))
         self.assertIsNone(self.auth.user(request(sid)))

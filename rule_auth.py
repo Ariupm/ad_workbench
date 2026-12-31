@@ -123,11 +123,12 @@ class RuleAuth:
         if not request.client:
             return None
         peer = request.client.host
-        local = peer in ('127.0.0.1', 'testclient') and not getattr(request.state, 'remote', False)
-        if request.url.scheme != 'https' and not local:
-            return None
+        # Only the gateway can mark a peer as an allowed office device.
+        remote = getattr(request.state, 'remote', False)
         key = getattr(request.state, 'console_key', '')
-        if not local and not key:
+        if remote and not key:
+            return None
+        if not remote and peer not in ('127.0.0.1', 'testclient'):
             return None
         return (peer, request.url.scheme, key)
 
@@ -155,7 +156,7 @@ class RuleAuth:
     def login(self, request, code):
         binding = self._binding(request)
         if binding is None:
-            return _error(403, '请通过安全连接登录。')
+            return _error(403, '请从工作台入口登录。')
         peer = binding[0]
         with self._lock:
             now = time.monotonic()

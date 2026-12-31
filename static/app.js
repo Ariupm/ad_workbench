@@ -180,7 +180,7 @@ async function lanPanel(action='view'){
   <p class="dbnote">仅向可信同事提供访问码。登录后可以查看广告数据、导出报告和预览否定范围，无法更改广告。访问码长期有效，仅在本机手动更换时改变。每次登录有效 8 小时，超时或服务重启后用原码重新登录。</p>
   <div class="dbrow"><b>允许局域网发起分析</b>${btn('lanPolicy',data.allowAnalysis?'关闭远程分析':'开启远程分析','','sm',data.allowAnalysis?'disable':'enable')}</div>
   <p class="dbnote">当前${data.allowAnalysis?'已开启':'已关闭'}。开启后，所有已登录用户都能发起分析。分析会将相关搜索词和指标发送到评审服务，使用本机 Codex 额度。重启或换码后保留设置。更改后请让同事刷新页面。</p>
-  <div class="lanFoot">${data.url.startsWith('https:')?'已启用 HTTPS，请只向同事分享普通访问码。':'HTTP 仅支持普通访问码，请在可信局域网使用。'}请勿将地址转发到公网。</div>
+  <div class="lanFoot">${data.url.startsWith('https:')?'已启用 HTTPS。':'HTTP 不加密，仅限可信办公网络使用。'}只向同事分享普通访问码，请勿将地址转发到公网。</div>
  </div>`);
  for(const field of dlg.querySelectorAll('input[readonly]'))field.addEventListener('click',()=>field.select());
 }

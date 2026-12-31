@@ -355,7 +355,7 @@ def settings(request:Request):
                 production=site_config.PRODUCTION,portfolioPrefix=site_config.PREFIX,revision=site_config.REVISION,
                 remote=remote,lanUrl=lan.url,canAnalyze=not remote or lan.allow_analysis or bool(user),
                 canManageRules=bool(user),ruleAdmin=user['username'] if user else None,
-                personalLogin=not remote or request.url.scheme=='https',**rule_desk.current(),
+                personalLogin=True,**rule_desk.current(),
                 combinationMode=getattr(engine,'COMBINATION_MODE',None),interval=DIRECTORY_TTL,start=str(yesterday-timedelta(days=29)),end=str(yesterday))
 @app.get('/api/portfolios')
 def directory(start:str,end:str,refresh:bool=False,enabled:bool=False):

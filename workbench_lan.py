@@ -152,7 +152,7 @@ class LanGateway:
         ordinary = bool(clean) and secrets.compare_digest(clean, normalize_code(self.code))
         if ordinary:
             response = auth.logout(request) if auth and auth.cookie in request.cookies else JSONResponse({'ok': True})
-        elif self.tls and auth and len(clean) == 20:
+        elif auth and len(clean) == 20:
             request.state.console_key = token
             response = await run_in_threadpool(auth.login, request, clean)
         else:
@@ -197,8 +197,6 @@ class LanGateway:
         request.state.console_key = token
         personal = path in ('/api/personal/login', '/api/personal/logout')
         managing = path.startswith('/api/rule-admin/')
-        if remote and (personal or managing) and not self.tls:
-            return fail(403, '切换身份和管理规则仅允许使用 HTTPS。')
         if method == 'POST':
             provided = request.headers.get('x-console-key','')
             if not provided.isascii() or not secrets.compare_digest(provided,token):

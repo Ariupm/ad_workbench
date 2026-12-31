@@ -125,19 +125,39 @@ class TestRuleAccess(unittest.TestCase):
         self.lan.login(client)
         self.denied(client)
 
-    def test_http_lan_even_with_analysis_cannot_login_or_read_private_assets(self):
-        self.assertEqual(self.lan.remote.post('/api/lan/login', json=self.credentials).status_code, 401)
+    def test_same_code_on_two_lan_devices_has_independent_sessions(self):
+        first = self.lan.remote
+        second = self.lan.browser('192.168.29.32')
+        for device in (first, second):
+            result = device.post('/api/lan/login', json=self.credentials)
+            self.assertTrue(result.json()['admin'])
+            settings = device.get('/api/settings').json()
+            self.assertTrue(settings['canManageRules'])
+            self.assertFalse(settings['write'])
+            device.headers['x-console-key'] = settings['token']
+            self.assertEqual(device.get(DESK + 'desk.mjs').status_code, 200)
+        self.assertNotEqual(first.headers['x-console-key'], second.headers['x-console-key'])
+        self.assertEqual(first.post(DESK + 'chat', json=dict(base=1, message=MESSAGE)).status_code, 202)
+        self.assertEqual(second.get(DESK + 'state').json()['turns'][0]['message'], MESSAGE)
+        self.assertEqual(first.post('/api/lan/logout', json={}).status_code, 200)
+        self.denied(first, 401)
+        self.assertEqual(second.get(DESK + 'state').status_code, 200)
+        self.site.admin_auth.issue('样例甲', rotate=True)
+        self.denied(second, 401)
+
+    def test_http_lan_ordinary_requires_admin_code_before_access(self):
         self.lan.control('enable')
         self.lan.login()
         client = self.lan.remote
         settings = client.get('/api/settings').json()
         self.assertTrue(settings['canAnalyze'])
-        self.assertFalse(settings['personalLogin'])
+        self.assertTrue(settings['personalLogin'])
         self.assertFalse(settings['canManageRules'])
-        result = client.post(PERSONAL + 'login', json=self.credentials,
+        result = client.post(PERSONAL + 'login', json={'code':'invalid'},
                              headers={'X-Forwarded-Proto': 'https'})
-        self.assertEqual(result.status_code, 403)
+        self.assertEqual(result.status_code, 401)
         self.denied(client)
+        self.personal_login(client)
         self.submit.assert_not_called()
 
     def test_https_admin_can_analyze_but_cannot_write_ads_or_manage_lan(self):
