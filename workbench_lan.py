@@ -12,7 +12,9 @@ from pathlib import Path
 
 from fastapi.responses import FileResponse, JSONResponse
 
-from lan_code import LanCodeStore, new_code
+from starlette.concurrency import run_in_threadpool
+
+from lan_code import LanCodeStore, new_code, normalize_code
 
 COOKIE = 'term_lan_session'
 LIFETIME = 8 * 3600
@@ -122,33 +124,48 @@ class LanGateway:
             return 'lan'
         return None
 
-    def session(self, request):
+    def session(self, request, auth=None):
         key = request.cookies.get(COOKIE)
         row = self.sessions.get(key)
         if row and row[0] == request.client.host and row[1] > time.monotonic():
+            # A session opened with only an admin code must end on its revocation.
+            request.state.console_key = row[2]
+            if row[3] and not (auth and auth.user(request)):
+                return None
             return row[2]
         return None
 
-    async def login(self, request):
+    async def login(self, request, auth=None):
         ip, now = request.client.host, time.monotonic()
         invalid = [at for at in self.failures.get(ip, []) if now-at < 60]
         if len(invalid) >= 6:
             return fail(429, '尝试次数较多，请一分钟后再试。')
         try:
             value = (await request.json()).get('code', '')
-            clean = value.strip().replace('-', '').replace(' ', '').upper()
+            clean = normalize_code(value)
         except (ValueError, AttributeError):
             return fail(400, '请输入访问码。')
-        if not clean.isascii() or not secrets.compare_digest(clean, self.code.replace('-', '')):
-            self.failures[ip] = invalid + [now]
-            return fail(401, '访问码不正确或已更换，请在本机查看当前访问码。')
-        self.failures.pop(ip, None)
         self.sessions = {k:v for k,v in self.sessions.items() if v[1] > now}
         if len(self.sessions) >= 256:
             return fail(429, '当前登录设备较多，请稍后再试。')
+        token = secrets.token_urlsafe(32)
+        ordinary = bool(clean) and secrets.compare_digest(clean, normalize_code(self.code))
+        if ordinary:
+            response = auth.logout(request) if auth and auth.cookie in request.cookies else JSONResponse({'ok': True})
+        elif self.tls and auth and len(clean) == 20:
+            request.state.console_key = token
+            response = await run_in_threadpool(auth.login, request, clean)
+        else:
+            response = fail(401, '访问码不正确或已更换。')
+        if response.status_code != 200:
+            self.failures[ip] = invalid + [now]
+            return response
+        self.failures.pop(ip, None)
+        previous = request.cookies.get(COOKIE)
+        if previous in self.sessions and self.sessions[previous][0] == ip:
+            del self.sessions[previous]
         sid = secrets.token_urlsafe(32)
-        self.sessions[sid] = (ip, now + LIFETIME, secrets.token_urlsafe(32))
-        response = JSONResponse({'ok': True})
+        self.sessions[sid] = (ip, now + LIFETIME, token, not ordinary)
         response.set_cookie(COOKIE, sid, max_age=LIFETIME, httponly=True, samesite='strict', secure=self.tls)
         return response
 
@@ -169,8 +186,8 @@ class LanGateway:
                     or request.headers.get('content-type','').split(';')[0].strip().lower()!='application/json'):
                 return fail(403, '请求格式不正确。')
         if remote and path == '/api/lan/login' and method == 'POST':
-            return await self.login(request)
-        token = self.session(request) if remote else local_key
+            return await self.login(request, auth)
+        token = self.session(request, auth) if remote else local_key
         if remote and not token:
             if method == 'GET' and path == '/':
                 return FileResponse(root/'static/lan-login.html')
@@ -181,7 +198,7 @@ class LanGateway:
         personal = path in ('/api/personal/login', '/api/personal/logout')
         managing = path.startswith('/api/rule-admin/')
         if remote and (personal or managing) and not self.tls:
-            return fail(403, '个人登录和规则管理仅允许使用 HTTPS。')
+            return fail(403, '切换身份和管理规则仅允许使用 HTTPS。')
         if method == 'POST':
             provided = request.headers.get('x-console-key','')
             if not provided.isascii() or not secrets.compare_digest(provided,token):
@@ -197,7 +214,7 @@ class LanGateway:
                         return fail(403, '请先在本机的「局域网」面板开启远程分析。')
                 elif managing:
                     if not auth or not auth.user(request):
-                        return fail(403, '需要有效的个人管理员登录。')
+                        return fail(403, '需要管理员权限。')
                 elif not personal and path != '/api/negatives/preview':
                     return fail(403, '此操作仅限本机。')
             elif self.interface and path == '/api/lan/access':

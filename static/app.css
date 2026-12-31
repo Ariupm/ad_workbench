@@ -202,7 +202,7 @@ dialog:has(#sourceDialog),dialog:has(#auditPanel){width:min(1160px,95vw)}
 .rdCaption{font-size:13px;color:var(--muted);margin-bottom:13px;flex-wrap:wrap}
 .heading:has([data-do="ruleDesk"]){flex-wrap:wrap}.heading:has([data-do="ruleDesk"])>div:first-child{flex:1 1 520px}
 .personalForm{display:grid;gap:15px}.personalForm label,.rdReview label{display:grid;gap:6px;font-size:13px}
-.personalForm input,.rdReview input:not([type=checkbox]),.rdReview select,.rdCompose textarea{border:1px solid #d5dce8;border-radius:8px;width:100%;min-width:0;padding:9px 12px;font:inherit;color:var(--ink);background:white}
+.personalForm input,.rdReview select,.rdCompose textarea{border:1px solid #d5dce8;border-radius:8px;width:100%;min-width:0;padding:9px 12px;font:inherit;color:var(--ink);background:white}
 #personalError{color:#b33239;font-size:13px}#personalError:empty{display:none}
 .rdGrid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(335px,1fr);align-items:start;gap:20px}
 .rdGrid aside{min-width:0}.rdGrid aside .panel{padding:19px 22px;overflow-wrap:anywhere}

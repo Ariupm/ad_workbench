@@ -9,12 +9,12 @@
 <body class="lanLogin"><main class="lanWelcome">
 <div class="brand"><img src="/static/icon.svg" width="36" height="36" alt="">搜索词分析</div>
 <h1>访问局域网工作台</h1>
-<p>请从部署电脑的「局域网」面板获取访问码。登录后可以查看报告、导出词表、预览否定范围。开启远程分析后，所有登录用户都能发起搜索词分析。</p>
+<p>请输入部署负责人提供的访问码，工作台会自动识别权限。登录后可以查看报告、导出词表、预览否定范围。开启远程分析后，所有登录用户都能发起搜索词分析。</p>
 <form id="join">
 <label for="code">访问码</label>
-<input type="password" id="code" required autocomplete="off" maxlength="28" autocapitalize="characters" spellcheck="false" aria-describedby="error" placeholder="输入 12 位访问码" autofocus>
+<input type="password" id="code" required autocomplete="off" maxlength="28" autocapitalize="characters" spellcheck="false" aria-describedby="error" placeholder="输入访问码" autofocus>
 <p id="error" role="alert"></p>
 <button class="primary" type="submit">进入工作台</button>
 </form>
-<div class="lanFoot">访问码长期有效，手动更换后旧码失效。每次登录有效 8 小时，超时或服务重启后请重新登录。请仅在可信的办公网络使用，离开共享设备前退出。</div>
+<div class="lanFoot">HTTP 连接只支持普通访问码。手动更换后旧码失效。每次登录有效 8 小时，超时或服务重启后请重新登录。请仅在可信的办公网络使用，离开共享设备前退出。</div>
 </main></body></html>

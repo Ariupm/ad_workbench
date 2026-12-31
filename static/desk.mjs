@@ -18,7 +18,7 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
    return `<div class="rdLine${changed?' rdChanged':''}"><span>${names[k]}</span><b>${changed?'<del>'+format(k,before[k])+'</del> → ':''}${format(k,after[k])}</b></div>`
  }).join('');
  const fail=error=>{if(active()){toast(error.message);checkPersonal()}};
- root.innerHTML=`<div class="rdHead rdCaption"><span>${esc(user)} · 规则管理员　仅本人能查看对话，生效的门槛适用于所有活动。</span>
+ root.innerHTML=`<div class="rdHead rdCaption"><span>${esc(user)} · 规则管理员　同一专属码可查看此前对话，生效的门槛适用于所有活动。</span>
     <div class="actions">${action('overview','查看筛选速查','link')}${action('refresh','刷新','sm')}</div></div>`+
    `<div class="rdGrid"><section class="panel rdChat"><div class="rdHead"><h2>${ico('book',17)} 需求对话</h2><span class="muted">只读 Codex CLI</span></div>
    <div class="rdMessages" role="log" aria-label="本人对话记录">正在加载对话…</div>
@@ -100,8 +100,7 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
     <p>新增　${esc(g.added.join('、')||'无')}</p><p>移出　${esc(g.removed.join('、')||'无')}</p></details>`).join('')}
     <small>${p.missingRate?'汇率缺失，金额相关分组无法核实。':''}此处只比数字门槛。词段还需筛选有效属性，最终建议须经过语义、CPA 和覆盖复核。</small>
     <form class="rdConfirm"><label class="rdAck"><input type="checkbox" required>确认应用于全部活动之后新提交的分析。保留在途任务和历史报告，不提交广告。</label>
-    <input aria-label="新的动态验证码" name="otp" placeholder="新的 6 位动态验证码" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required pattern="[0-9]{6}">
-    <small>5 分钟内有效。请等登录时的动态码刷新后再确认。</small><div class="actions"><button type="submit" class="primary">确认生效</button>${action('cancel','返回讨论')}</div></form></div>`;
+    <small>预览有效期为 5 分钟，过期后请重新试算。</small><div class="actions"><button type="submit" class="primary">确认生效</button>${action('cancel','返回讨论')}</div></form></div>`;
   $('.rdReview').scrollIntoView({block:'nearest'})
  }
  async function run(fn){
@@ -151,11 +150,10 @@ export function openDesk({main,api,esc,toast,ico,user,checkPersonal,updateRuleGu
     try{await request('chat',{base:state.ruleRevision,message});if(input.value.trim()===message)input.value='';await refresh()}
     catch(err){send.disabled=false;throw err}
    }else if(e.target.matches('.rdConfirm')&&preview){
-    const otp=e.target.elements.otp.value;e.target.elements.otp.value='';
     const buttons=e.target.querySelectorAll('button');
     buttons.forEach(b=>b.disabled=true);buttons[0].textContent='正在确认…';
     try{
-     const result=await request('confirm',{token:preview.token,confirmed:true,otp});
+     const result=await request('confirm',{token:preview.token,confirmed:true});
      if(active()){clearPreview();updateRuleGuide(result);toast('规则 R'+result.ruleRevision+' 已生效，筛选速查和模块说明已更新');await refresh()}
     }finally{buttons.forEach(b=>b.disabled=false);buttons[0].textContent='确认生效'}
    }

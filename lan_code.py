@@ -53,6 +53,12 @@ def _dpapi(value, stage=None):
     return result.stdout
 
 
+def normalize_code(code):
+    if not isinstance(code, str) or not code.isascii() or len(code) > 64:
+        return ''
+    return code.strip().replace('-', '').replace(' ', '').upper()
+
+
 def new_code():
     return '-'.join(''.join(secrets.choice(ALPHABET) for _ in range(4)) for _ in range(3))
 

@@ -57,7 +57,6 @@ class TestRuleDesk(unittest.TestCase):
 
         self.actor = ALICE
         site.admin_auth.user = lambda request: self.actor
-        site.admin_auth.verify_otp = Mock(return_value=True)
         site.negatives.enabled = lambda: True
         site.negatives.execute = Mock(side_effect=AssertionError("unexpected ad write"))
         site.aba.lookup = Mock(return_value={})
@@ -103,7 +102,7 @@ class TestRuleDesk(unittest.TestCase):
         response = self.client.post('/api/personal/login', json=['invalid-secret'])
         self.assertEqual(response.status_code, 422)
         self.assertNotIn('invalid-secret', response.text)
-        response = self.client.post(API+'confirm', json=dict(token='secret-token', otp='abcdef'))
+        response = self.client.post(API+'confirm', json=dict(token='secret-token', confirmed='abcdef'))
         self.assertEqual(response.status_code, 422)
         self.assertNotIn('secret-token', response.text)
         self.assertNotIn('abcdef', response.text)
@@ -127,7 +126,7 @@ class TestRuleDesk(unittest.TestCase):
         return tid
 
     def confirm(self, preview, status=200, **overrides):
-        body = dict(token=preview["token"], confirmed=True, otp="000001")
+        body = dict(token=preview["token"], confirmed=True)
         return self.post("confirm", status, **{**body, **overrides})
 
     def run_job(self):
@@ -159,12 +158,8 @@ class TestRuleDesk(unittest.TestCase):
         self.confirm(preview, 409, confirmed=False)
         self.confirm(preview, 422, confirmed="true")
         self.confirm(preview, 422, target=dict(exactSpend=999))
-        self.site.admin_auth.verify_otp.assert_not_called()
-        self.site.admin_auth.verify_otp.return_value = False
-        self.confirm(preview, 403)
         self.assertEqual(self.state()["ruleRevision"], 1)
-        self.site.admin_auth.verify_otp.return_value = True
-        live = self.confirm(preview, otp="000002")
+        live = self.confirm(preview)
         self.assertEqual(live, dict(ruleRevision=2, rules=dict(engine.DEFAULT_RULES, exactSpend=21)))
         self.confirm(preview, 409)
         self.post("chat", 409, base=1, message="过期操作")
@@ -172,7 +167,7 @@ class TestRuleDesk(unittest.TestCase):
         rollback = self.post("preview", base=2, rollback=1)
         self.assertEqual(rollback["groups"]["exact"]["added"], ["floral rug"])
         self.assertEqual(self.state()["ruleRevision"], 2)
-        self.assertEqual(self.confirm(rollback, otp="000003"), dict(ruleRevision=3, rules=engine.DEFAULT_RULES))
+        self.assertEqual(self.confirm(rollback), dict(ruleRevision=3, rules=engine.DEFAULT_RULES))
         versions = self.state()["versions"]
         self.assertEqual([v["revision"] for v in versions], [3, 2, 1])
         self.assertEqual(versions[0]["rollback"], 1)
@@ -202,7 +197,7 @@ class TestRuleDesk(unittest.TestCase):
         self.actor = BOB
         self.confirm(second, 409)
         self.assertEqual(self.state()["ruleRevision"], 2)
-        self.site.admin_auth.verify_otp.assert_called_once_with(ALICE, "000001")
+        self.assertEqual(self.state()["versions"][0]["username"], ALICE["username"])
 
     def test_follow_up_cancels_old_draft_and_development_cannot_publish(self):
         tid = self.chat("先讨论精否阈值")
@@ -218,7 +213,6 @@ class TestRuleDesk(unittest.TestCase):
         dev = self.chat("按组调整算法", kind="development")
         self.post("preview", 409, base=1, draft=dev)
         self.assertEqual(self.state()["ruleRevision"], 1)
-        self.site.admin_auth.verify_otp.assert_not_called()
 
     def test_invalid_changes_and_expired_tickets_fail_closed(self):
         self.post("chat", 422, base=True, message="无效")

@@ -16,6 +16,7 @@ if __name__=='__main__':
     site_config.activate()
 import catalog,engine,negatives,aba
 from workbench_lan import LanGateway
+from lan_code import LanCodeStore, normalize_code
 from rule_auth import RuleAuth
 from rule_desk import RuleDesk, install
 
@@ -331,6 +332,20 @@ def home():
 def asset(name:str):
     if name not in ('app.js','app.css','icon.svg','workbook.mjs','lan-login.js'):invalid(404,'找不到文件')
     return FileResponse(ROOT/'static'/name,media_type={'js':'text/javascript','mjs':'text/javascript','css':'text/css','svg':'image/svg+xml'}[name.split('.')[-1]])
+@app.post('/api/personal/login')
+def access_login(request:Request,body:dict):
+    code=normalize_code(body.get('code'))
+    if len(code)==12:
+        ordinary=lan.code
+        if not ordinary and not site_config.PRODUCTION and not request.state.remote:
+            try:
+                ordinary=LanCodeStore(STATE).load()
+            except (OSError,ValueError):
+                invalid(503,'暂时无法核对访问码。')
+        if ordinary and secrets.compare_digest(code,normalize_code(ordinary)):
+            return admin_auth.logout(request)
+    return admin_auth.login(request,code)
+
 @app.get('/api/settings')
 def settings(request:Request):
     yesterday=date.today()-timedelta(days=1)

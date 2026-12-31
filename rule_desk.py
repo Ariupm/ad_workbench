@@ -109,7 +109,6 @@ class Confirm(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     token: str = Field(min_length=32, max_length=100)
     confirmed: StrictBool
-    otp: str = Field(pattern=r'^\d{6}$')
 
 
 class RuleDesk:
@@ -265,20 +264,18 @@ class RuleDesk:
         return dict(token=token, base=body.base, before=old, after=new, groups=groups, reason=reason,
                     sample=campaign['name'], missingRate=missing_rate)
 
-    def confirm(self, user, body, verify_otp):
+    def confirm(self, user, body):
         with self.lock:
             item = self.tickets.get(body.token)
             if (not body.confirmed or not item or item['actor'] != user['id']
                     or item['expiry'] <= time.monotonic()):
-                raise HTTPException(409, '确认已过期、已使用或不属于此账号，请重新预览。')
+                raise HTTPException(409, '确认已过期、已使用或不属于当前管理员，请重新预览。')
             preview = item['body']
             with self.db() as db:
                 db.execute('BEGIN IMMEDIATE')
                 _, target, reason = self._target(db, user['id'], preview)
                 if target != item['target']:
                     raise HTTPException(409, '草案已变化，请重新预览。')
-                if not verify_otp(user, body.otp):
-                    raise HTTPException(403, '请使用新的动态验证码，登录或已使用的验证码不可重复使用。')
                 db.execute('INSERT INTO versions VALUES(?,?,?,?,?,?,?,?,?)',
                            (preview.base+1, dump(target), user['id'], user['username'], now(), reason,
                             preview.draft, preview.rollback, preview.report))
@@ -303,12 +300,8 @@ def install(app, desk, auth, static, get_report):
     def admin(request: Request):
         user = auth.user(request)
         if not user:
-            raise HTTPException(403, '需要有效的个人管理员登录。')
+            raise HTTPException(403, '需要管理员权限。')
         return user
-
-    @app.post('/api/personal/login')
-    def login(request: Request, body: dict):
-        return auth.login(request, body.get('username'), body.get('password'), body.get('otp'))
 
     @app.post('/api/personal/logout')
     def logout(request: Request):
@@ -335,6 +328,6 @@ def install(app, desk, auth, static, get_report):
 
     @router.post('/confirm')
     def confirm(body: Confirm, user=Depends(admin)):
-        return desk.confirm(user, body, auth.verify_otp)
+        return desk.confirm(user, body)
 
     app.include_router(router)

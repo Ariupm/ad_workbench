@@ -144,9 +144,9 @@ document.addEventListener('input',()=>{lastTyping=Date.now()});
 function controls(){
  const access=cfg.remote?(cfg.canAnalyze?'可分析 · 广告只读':'广告只读'):(cfg.write?'领星 · 写入已开启':'领星 · 只读模式');
  $('#secure').innerHTML=dbLabel()+`<span class="cap ${cfg.write?'can':''}">${ico('shield',16)}${access}</span>`;
- if(cfg.canManageRules)$('#secure').innerHTML+=btn('personalOut','退出个人账号','','lanbutton');
- else if(cfg.personalLogin)$('#secure').innerHTML+=btn('personal','个人登录','','lanbutton');
- if(cfg.remote)$('#secure').innerHTML+=btn('lanLogout','退出登录','','lanbutton');
+ if(!cfg.remote&&cfg.canManageRules)$('#secure').innerHTML+=btn('personalOut','退出管理员','','lanbutton');
+ else if(!cfg.canManageRules&&cfg.personalLogin)$('#secure').innerHTML+=btn('personal',cfg.remote?'切换访问码':'访问码登录','','lanbutton');
+ if(cfg.remote)$('#secure').innerHTML+=btn('lanLogout',cfg.canManageRules?'退出管理员':'退出登录','','lanbutton');
  else if(cfg.lanUrl)$('#secure').innerHTML+=btn('lanPanel','局域网','','lanbutton');
  $('nav').innerHTML=navs.map(([id,name,s])=>`<a href="#${id}" class="${(route==='report'||route==='job'?'history':route)===id?'on':''}">${ico(s)}${name}</a>`).join('')
 }
@@ -180,7 +180,7 @@ async function lanPanel(action='view'){
   <p class="dbnote">仅向可信同事提供访问码。登录后可以查看广告数据、导出报告和预览否定范围，无法更改广告。访问码长期有效，仅在本机手动更换时改变。每次登录有效 8 小时，超时或服务重启后用原码重新登录。</p>
   <div class="dbrow"><b>允许局域网发起分析</b>${btn('lanPolicy',data.allowAnalysis?'关闭远程分析':'开启远程分析','','sm',data.allowAnalysis?'disable':'enable')}</div>
   <p class="dbnote">当前${data.allowAnalysis?'已开启':'已关闭'}。开启后，所有已登录用户都能发起分析。分析会将相关搜索词和指标发送到评审服务，使用本机 Codex 额度。重启或换码后保留设置。更改后请让同事刷新页面。</p>
-  <div class="lanFoot">${data.url.startsWith('https:')?'本网络已配置 HTTPS，可在登录后使用个人账号。':'HTTP 仅适合可信局域网，不开放远程个人登录。'}请勿将地址转发到公网。</div>
+  <div class="lanFoot">${data.url.startsWith('https:')?'已启用 HTTPS，请只向同事分享普通访问码。':'HTTP 仅支持普通访问码，请在可信局域网使用。'}请勿将地址转发到公网。</div>
  </div>`);
  for(const field of dlg.querySelectorAll('input[readonly]'))field.addEventListener('click',()=>field.select());
 }
@@ -900,19 +900,19 @@ function listHistory(){
 const accountBus=typeof BroadcastChannel==='function'?new BroadcastChannel('workbench-account'):null;
 if(accountBus)accountBus.onmessage=()=>location.reload();
 function personalLogin(){
- modal('个人账号登录',`<form id="personalForm" class="pad personalForm">
- <p class="muted">请使用部署负责人开通的个人账号。登录有效期为 30 分钟。</p>
- <label>账号<input name="username" required maxlength="64" autofocus autocomplete="username"></label>
- <label>密码<input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
- <label>动态验证码<input name="otp" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="验证器上的 6 位数字"></label>
- <p id="personalError" role="alert"></p><button type="submit" class="primary">登录</button></form>`);
+ modal('访问码登录',`<form id="personalForm" class="pad personalForm">
+ <p class="muted">输入访问码后自动识别权限。登录有效期为 8 小时，共用电脑用完请退出。</p>
+ <label>访问码<input type="password" name="code" required maxlength="28" autofocus autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="输入访问码"></label>
+ <p id="personalError" role="alert"></p><button type="submit" class="primary">进入工作台</button></form>`);
  const form=$('#personalForm');
  form.onsubmit=async ev=>{
   ev.preventDefault();const submit=form.querySelector('button');submit.disabled=true;
   try{
-   await api('personal/login',Object.fromEntries(new FormData(form)));
-   accountBus?.postMessage('changed');location.replace('#rules/assistant');location.reload()
-  }catch(error){form.querySelector('[role=alert]').textContent=error.message;form.elements.otp.value=''}
+   const result=await api('personal/login',{code:form.elements.code.value});
+   form.reset();accountBus?.postMessage('changed');
+   if(result.admin)location.replace('#rules/assistant');
+   location.reload()
+  }catch(error){form.querySelector('[role=alert]').textContent=error.message;form.elements.code.value='';form.elements.code.focus()}
   finally{submit.disabled=false}
  }
 }

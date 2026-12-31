@@ -1,5 +1,4 @@
 """Offline ASGI permission matrix using isolated, fictitious accounts and reports."""
-import secrets
 import unittest
 from unittest.mock import patch
 
@@ -28,23 +27,15 @@ class TestRuleAccess(unittest.TestCase):
         self.submit = self.enterContext(patch.object(self.desk.pool, 'submit'))
         (self.site.ROOT / 'static' / 'desk.mjs').write_text('/* private fixture */', encoding='utf-8')
         self.enterContext(patch.object(rule_auth, '_dpapi', lambda value, protect: value[::-1]))
-        scrypt = rule_auth.hashlib.scrypt
-        self.enterContext(patch.object(rule_auth.hashlib, 'scrypt', side_effect=lambda *a, **kw:
-                                     scrypt(*a, **dict(kw, n=1024))))
         self.clock = self.enterContext(patch.object(rule_auth, 'time'))
         self.clock.monotonic.return_value = 500
-        self.clock.time.return_value = 1_650_000_000
-        self.seeds = {}
+        self.names = {}
         self.credentials = self.enroll('样例甲')
 
     def enroll(self, username):
-        seed = secrets.token_bytes(20)
-        self.seeds[username] = seed
-        password = secrets.token_urlsafe(20)
-        current = self.clock.time() // 30
-        self.site.admin_auth.create(username, password, seed, rule_auth._totp(seed, current))
-        self.clock.time.return_value += 30
-        return dict(username=username, password=password, otp=rule_auth._totp(seed, current + 1))
+        code = self.site.admin_auth.issue(username)
+        self.names[code] = username
+        return dict(code=code)
 
     def https_client(self):
         self.lan.gateway.tls = True
@@ -61,7 +52,7 @@ class TestRuleAccess(unittest.TestCase):
                 self.assertNotIn('private fixture', result.text)
                 self.assertNotIn(MESSAGE, result.text)
         for path, data in [('chat', dict(base=1, message=MESSAGE)), ('preview', dict(base=1, draft=1)),
-                           ('confirm', dict(confirmed=True, otp='123456', token='x' * 32))]:
+                           ('confirm', dict(confirmed=True, token='x' * 32))]:
             with self.subTest(path=path):
                 self.assertEqual(client.post(DESK + path, json=data).status_code, status)
 
@@ -70,9 +61,9 @@ class TestRuleAccess(unittest.TestCase):
         result = client.post(PERSONAL + 'login', json=credentials)
         self.assertEqual(result.status_code, 200, result.text)
         self.assertIn('HttpOnly', result.headers['set-cookie'])
-        self.assertNotIn(credentials['password'], result.text)
+        self.assertNotIn(credentials['code'], result.text)
         settings = client.get('/api/settings').json()
-        self.assertEqual(settings['ruleAdmin'], credentials['username'])
+        self.assertEqual(settings['ruleAdmin'], self.names[credentials['code']])
         self.assertTrue(settings['canManageRules'])
         self.assertEqual(client.get(DESK + 'state').status_code, 200)
         self.assertIn('private fixture', client.get(DESK + 'desk.mjs').text)
@@ -85,10 +76,10 @@ class TestRuleAccess(unittest.TestCase):
         self.assertFalse(settings['canManageRules'])
         self.assertIsNone(settings['ruleAdmin'])
         self.denied(self.local)
-        for bad in [{'username': 'none'}, {'password': 'invalid password'}, {'otp': ''}]:
-            result = self.local.post(PERSONAL + 'login', json={**self.credentials, **bad})
+        for bad in [{'username': 'none', 'password': 'old'}, {'code': None}, {'code': 'Z'*19}]:
+            result = self.local.post(PERSONAL + 'login', json=bad)
             self.assertEqual(result.status_code, 401)
-            self.assertNotIn(self.credentials['password'], result.text)
+            self.assertNotIn(self.credentials['code'], result.text)
         self.submit.assert_not_called()
         self.personal_login(self.local)
         result = self.local.post(PERSONAL + 'logout', json={})
@@ -97,7 +88,45 @@ class TestRuleAccess(unittest.TestCase):
         self.denied(self.local)
         self.assertFalse(self.local.get('/api/settings').json()['canManageRules'])
 
+    def test_one_code_direct_lan_entry_and_revocation(self):
+        client = self.https_client()
+        result = client.post('/api/lan/login', json=self.credentials)
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json()['admin'])
+        self.assertNotIn(self.credentials['code'], result.text)
+        settings = client.get('/api/settings').json()
+        self.assertTrue(settings['canManageRules'])
+        self.assertFalse(settings['write'])
+        client.headers['x-console-key'] = settings['token']
+        self.assertEqual(client.get(DESK + 'state').status_code, 200)
+        self.site.admin_auth.issue('样例甲', rotate=True)
+        self.denied(client, 401)
+        self.assertEqual(client.get('/api/settings').status_code, 401)
+        self.assertEqual(client.post('/api/lan/login', json=self.credentials).status_code, 401)
+        self.lan.login(client)
+        self.denied(client)
+
+    def test_development_ordinary_code_without_lan(self):
+        self.lan.gateway.code = None
+        self.lan.gateway.interface = None
+        with patch.object(self.site.LanCodeStore, 'load', return_value='ABCD-EFGH-2345'):
+            self.personal_login(self.local)
+            result = self.local.post(PERSONAL + 'login', json={'code': 'abcd efgh 2345'})
+            self.assertEqual(result.json(), {'ok': True})
+            self.denied(self.local)
+
+    def test_switching_to_ordinary_code_drops_access(self):
+        self.personal_login(self.local)
+        ordinary = {'code': self.lan.gateway.code}
+        self.assertEqual(self.local.post(PERSONAL + 'login', json=ordinary).json(), {'ok': True})
+        self.denied(self.local)
+        client = self.https_client()
+        self.assertTrue(client.post('/api/lan/login', json=self.credentials).json()['admin'])
+        self.lan.login(client)
+        self.denied(client)
+
     def test_http_lan_even_with_analysis_cannot_login_or_read_private_assets(self):
+        self.assertEqual(self.lan.remote.post('/api/lan/login', json=self.credentials).status_code, 401)
         self.lan.control('enable')
         self.lan.login()
         client = self.lan.remote
@@ -168,11 +197,11 @@ class TestRuleAccess(unittest.TestCase):
         self.assertEqual(self.local.get(DESK + 'state').json()['turns'], [])
         for path in ('settings', 'history', 'events', 'reports/demo'):
             self.assertNotIn(MESSAGE, self.local.get('/api/' + path).text)
-        self.site.admin_auth.revoke(self.credentials['username'])
+        self.site.admin_auth.revoke(self.names[self.credentials['code']])
         self.denied(client)
         self.assertTrue(self.local.get('/api/settings').json()['canManageRules'])
 
-    def test_remote_draft_needs_its_owner_and_a_fresh_code_before_activation(self):
+    def test_remote_draft_needs_its_owner_and_explicit_confirmation(self):
         client = self.https_client()
         self.lan.login(client)
         self.personal_login(client)
@@ -188,12 +217,10 @@ class TestRuleAccess(unittest.TestCase):
         self.assertEqual(self.local.post(DESK + 'preview', json=selection).status_code, 409)
         proposal = client.post(DESK + 'preview', json=selection)
         self.assertEqual(proposal.status_code, 200)
-        body = dict(token=proposal.json()['token'], confirmed=True, otp=self.credentials['otp'])
+        body = dict(token=proposal.json()['token'], confirmed=True)
         self.assertEqual(self.local.post(DESK + 'confirm', json=body).status_code, 409)
-        self.assertEqual(client.post(DESK + 'confirm', json=body).status_code, 403)
+        self.assertEqual(client.post(DESK + 'confirm', json=dict(body, confirmed=False)).status_code, 409)
         self.assertEqual(self.local.get('/api/settings').json()['ruleRevision'], 1)
-        seed = self.seeds[self.credentials['username']]
-        body['otp'] = rule_auth._totp(seed, self.clock.time() // 30)
         result = client.post(DESK + 'confirm', json=body)
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json()['ruleRevision'], 2)
