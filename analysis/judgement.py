@@ -100,7 +100,7 @@ def _line(m):
             rounded("cpa"),rounded("acos",100),rounded("cvr",100),m.get("direct_orders")]
 
 def refine(stats,plan,seen,titles,request,progress):
-    ask=_explore.reader(request or _transport.request,_check,ReviewError)
+    ask=_explore.reader(request or _transport.request,_check,ReviewError,partial="incomplete" in plan)
     _explore.apply(stats,plan,seen,titles,ask,progress or (lambda message:None),_harvest.review_harvest,_harvest._conflicts)
 
 
@@ -110,6 +110,12 @@ def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=N
     roots=stats["roots"]
     blocked=stats["negatives"]
     cats=dict(plan["categories"])
+    partial="incomplete" in plan
+    def text(value):
+        return value.strip() if isinstance(value,str) else ""
+    def items(d,key):
+        value=d.get(key)
+        return value if isinstance(value,list) else []
     def report(msg):
         if progress:progress(msg)
     def permitted(q,kind="exact"):
@@ -141,15 +147,30 @@ def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=N
         return [[q,*_line(items[q])] for q in sorted(items,key=lambda q:-items[q]["spend"])]
     def attach(new):
         for item in new:
-            q=root(item["term"])
-            cats[q]=clean(item["category"])
+            if not isinstance(item,dict):continue
+            q=normalize(text(item.get("term"))) if text(item.get("term")) else ""
+            label=text(item.get("category"))
+            if q in roots:
+                if label:
+                    cats[q]=label
+                else:
+                    cats.setdefault(q,"待核实属性")
     def asroots(values):
-        return list(dict.fromkeys(root(x) for x in values))
+        # These are optional discovery hints, not final negative decisions.
+        words=(normalize(x) for x in values if text(x))
+        return list(dict.fromkeys(q for q in words if q in roots))
     def get_checked(instruction,payload,schema,convert):
         error=""
         exact_terms=([q for q,m in terms.items() if not m["orders"]]
                      if schema is DISCOVER else exact_eligible)
         wire=_observed_schema(schema,roots,exact_terms)
+        if partial:
+            # Read the useful fields once. Optional annotations never invalidate a batch.
+            result=request(RULES+"\n"+instruction+"\nDATA_JSON\n"+_json(payload),wire)
+            if not isinstance(result,dict) or not result:
+                if schema is FINAL:raise ReviewError("未收到建议。")
+                result={}
+            return convert(result)
         for _ in range(2):
             result=request(RULES+"\n"+instruction+error+"\nDATA_JSON\n"+_json(payload),wire)
             try:
@@ -159,14 +180,17 @@ def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=N
                 error="\n上一答未通过数据核对，请按明细纠正后完整重答。校验提示仅为数据 "+_json(str(exc))
         raise ReviewError("Codex 返回的清单两次未通过原始数据核对。"+error.split("仅为数据 ")[-1][:160])
     def first(d):
-        c=root(d["core"]) if d["core"].strip() else ""
-        p=asroots(d["phrase"])
-        e=list(dict.fromkeys(normalize(q) for q in d["exact"]))
-        for q in e:require(q in terms and not terms[q]["orders"],"精否候选必须为零单完整词 "+q)
+        c=text(d.get("core"))
+        c=normalize(c) if c else ""
+        if c not in roots:c=""
+        p=asroots(items(d,"phrase"))
+        e=list(dict.fromkeys(normalize(q) for q in items(d,"exact") if text(q)))
+        if not partial:
+            for q in e:require(q in terms and not terms[q]["orders"],"精否候选必须为零单完整词 "+q)
         e=[q for q in e if q in exact_eligible]
-        check=asroots(d["compare"])
-        attrs=asroots(d["attributes"])
-        attach(d["roots"])
+        check=asroots(items(d,"compare"))
+        attrs=asroots(items(d,"attributes"))
+        attach(items(d,"roots"))
         return c,p,e,check,attrs
 
     if not terms:
@@ -196,60 +220,83 @@ def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=N
     data.update(draft=dict(core=core,phrase=phrase,exact=exact,attributes=attrs),recheck=recheck,
                 additionalEvidence=lines({q:roots[q] for q in dict.fromkeys(attrs+compare+phrase+([core] if core else []))}))
     def finalize(d):
-        key=root(d["core"]) if d["core"].strip() else ""
-        reason=clean(d["coreReason"])
+        key=text(d.get("core"))
+        if key:key=normalize(key) if partial else root(key)
+        if key not in roots:key=""
+        core_reason=text(d.get("coreReason"))
+        if not partial:clean(core_reason)
         neg=[];exact_out=[]
         skipped=[]
-        used=set()
-        def unique(q,kind="exact"):
-            require(q not in used and permitted(q,kind) and not any(hit(q,x) for x,_ in neg),
-                    "重复、已有否定或正否冲突 "+q)
-            used.add(q)
-        for row in d["phrase"]:
-            q=root(row["term"])
-            # A punctuation/alias-only hit can inform the root analysis, but
-            # cannot be previewed. Remove it before exact deduplication.
-            if not any(hit(t,q) for t in support[q]):
-                if q not in skipped:
-                    skipped.append(q)
+        if partial and not isinstance(d.get("phrase"),list):
+            plan["incomplete"].append("词组否定")
+        for row in items(d,"phrase"):
+            if not isinstance(row,dict) or not text(row.get("term")):
+                if partial:plan["incomplete"].append("词组否定")
                 continue
-            unique(q,"phrase")
-            require(not any(hit(x,q) for x,_ in neg),"词组重复覆盖 "+q)
-            neg.append([q,clean(row["reason"])])
+            q=normalize(row["term"]) if partial else root(row["term"])
+            reason=text(row.get("reason"))
+            if partial and (q not in roots or not reason):
+                plan["incomplete"].append("词组否定")
+                continue
+            # A punctuation-only hit has statistics but no literal preview.
+            if not any(hit(t,q) for t in support[q]):
+                if q not in skipped:skipped.append(q)
+                continue
+            if not permitted(q,"phrase") or any(hit(q,x) or hit(x,q) for x,_ in neg):
+                if partial:continue
+                raise ValueError("重复、已有否定或词组重复覆盖 "+q)
+            neg.append([q,clean(reason)])
         ledger=[]
         pending=exact_eligible.copy()
-        for row in d["exactReview"]:
-            q=row["term"]
-            require(q in pending,"精否复核须使用候选原词且每词仅一次 "+q)
+        decisions={}
+        for row in items(d,"exactReview"):
+            if not isinstance(row,dict):continue
+            q=text(row.get("term"))
+            if partial:
+                if not q:continue
+                q=normalize(q)
+                if q not in exact_eligible:continue
+            else:
+                require(q in exact_eligible and q not in decisions,"精否复核须使用候选原词且每词仅一次 "+q)
+            status=row.get("status")
+            reason=text(row.get("reason"))
+            if status not in ("selected","excluded") or not reason:
+                if partial:continue
+                raise ValueError("精否复核结论无效或原因缺失 "+q)
+            if q in decisions and decisions[q][0]!=status:
+                # Conflicting decisions leave this term unreviewed.
+                decisions[q]=(None,"")
+            else:decisions[q]=(status,reason)
+        for q,(status,reason) in decisions.items():
+            if not status:continue
             pending.remove(q)
-            status=row["status"]
-            require(status in ("selected","excluded"),"精否复核结论无效 "+q)
-            reason=clean(row["reason"])
             covers=[n for n,_ in neg if hit(q,n)]
             if covers:
                 status="covered"
-                reason="已由拟加词组「"+"」「".join(covers)+"」覆盖，不重复精否。独立判断依据："+reason
+                reason="已由拟加词组「"+"」「".join(covers)+"」覆盖，不重复精否。独立判断依据为"+reason
             elif status=="selected":
-                unique(q)
                 exact_out.append([q,reason])
             ledger.append(dict(term=q,status=status,reason=reason))
         if pending:
-            raise ValueError("漏答精准否定候选 "+"、".join(sorted(pending)))
-        attach(d["roots"])
+            if not partial:raise ValueError("漏答精准否定候选 "+"、".join(sorted(pending)))
+            plan["incomplete"].append("精准否定")
+        attach(items(d,"roots"))
         if key:cats[key]="核心产品"
         plan["rootLabels"]=dict(cats)
-        plan.update(core=key,coreReason=reason,harvestReasons={},phrase=neg,exact=exact_out,
+        plan.update(core=key,coreReason=core_reason,harvestReasons={},phrase=neg,exact=exact_out,
                     harvest=[],expand=[],tests=[],review=dict(provider="Codex",rounds=2,
                         exactReview=ledger,skippedPhrases=skipped))
         notes=plan["notes"]
-        notes.append(("必要核心词 "+key+"。" if key else "核心词未确定。")+reason)
-        notes.extend(x.strip() for x in d["notes"] if x.strip())
+        notes.append(("必要核心词 "+key+"。" if key else "核心词未确定。")+core_reason)
+        observations=[text(x) for x in items(d,"notes") if text(x)]
+        notes.extend(observations)
         if skipped:
             notes.append("以下词根仅有分词或连写统计，连续预览覆盖为零，未列入词组否定。"+"、".join(skipped)+"。")
         if ledger:
             covered=sum(row["status"]=="covered" for row in ledger)
-            notes.append(f"精准否定逐词复核 {len(ledger)} 个，入选 {len(exact_out)} 个，"
-                         f"拟加词组覆盖 {covered} 个，其余 {len(ledger)-len(exact_out)-covered} 个暂不精否。")
+            reviewed=len(ledger)
+            notes.append(f"精准否定逐词复核 {reviewed} 个，入选 {len(exact_out)} 个，"
+                         f"拟加词组覆盖 {covered} 个，其余 {reviewed-len(exact_out)-covered} 个暂不精否。")
         # Recompute against the actual final decisions, never a model-supplied total.
         chosen={q for q,_ in exact_out}
         for q,_ in neg:chosen.update(by_root.get(q,{t for t in support[q] if hit(t,q)}))
@@ -263,7 +310,7 @@ def review(stats,plan,support,active,seen,titles,normalize,metrics,hit,request=N
         plan["review"]["phraseBasis"]={q:dict(all=roots[q],converting=sorted(
             t for t in support[q] if terms[t]["orders"]),selected=q in dict(neg))
             for q in dict.fromkeys(phrase+compare+list(dict(neg))+skipped)}
-        plan["review"]["observations"]=[x.strip() for x in d["notes"] if x.strip()]
+        plan["review"]["observations"]=observations
         return None
     # Include newly identified multiword evidence, even for a single query.
     data["identifiedRoots"]=lines({q:roots[q] for q in cats if " " in q})

@@ -48,11 +48,13 @@ const v6Report=r=>r.policy==='dialogue-codex-v6';
 const v5Report=r=>r.policy==='dialogue-codex-v5';
 const isCurrent=r=>r.policy===guidePolicy;
 const pairsFirst=r=>(r.combinationMode||r.plan?.review?.combinationMode)==='pairs-first';
-const archivedCombinations=r=>isCurrent(r)&&!pairsFirst(r);
+const statisticsOnly=r=>r.statisticsOnly===true||r.plan?.review?.mode==='statistics_only';
+const statisticsBadge='<span class="badge warn">仅统计</span>';
+const archivedCombinations=r=>!statisticsOnly(r)&&isCurrent(r)&&!pairsFirst(r);
 const hasV9Review=r=>isCurrent(r)||v9Report(r);
 const hasFourBatches=r=>hasV9Review(r)||v8Report(r);
 const hasFocusReview=r=>hasFourBatches(r)||v7Report(r);
-const reportEdition=r=>/^dialogue-codex-v\d+$/.test(r.policy)?r.policy.split('-').at(-1).toUpperCase()+(isCurrent(r)?(pairsFirst(r)?' · 双属性优先':' · 旧版组词'):''):'';
+const reportEdition=r=>/^dialogue-codex-v\d+$/.test(r.policy)?r.policy.split('-').at(-1).toUpperCase()+(isCurrent(r)&&!statisticsOnly(r)?(pairsFirst(r)?' · 双属性优先':' · 旧版组词'):''):'';
 const hasConflictReview=r=>hasFocusReview(r)||v6Report(r);
 const codexMode=r=>hasConflictReview(r)||v5Report(r)||['dialogue-codex-v3','dialogue-codex-v4'].includes(r.policy);
 let lastJobId='';
@@ -248,14 +250,14 @@ async function showCampaigns(refresh=false){
  const a=childState.get(k)||{q:'',state:'',type:'',page:1};childState.set(k,a);
  const list=res.items;
  const count=s=>list.filter(c=>c.state===s).length;
- target.innerHTML=(res.pending_count?note('领星有 '+res.pending_count+' 个新 SP 活动尚未入库，已单独标记。'):'' )+(res.partial?note('领星补充数据暂未更新，非 SP 活动可能不完整。',true):'')+(res.stale?note('活动列表已过期，请重试刷新。',true):'')+`<div class="ctools"><b>${onlyEnabled?'已启用活动':'广告活动'} <small>${list.length}</small></b><div class="actions">${search('campQ','搜索活动名称或 ID',a.q)}${select('type',[['','全部类型'],...[...new Set(list.map(c=>c.type))].map(t=>[t,t.toUpperCase()])],a.type,'广告类型')}${onlyEnabled?'':select('state',[['',onlyEnabled?'仅已启用':'全部状态'],...(onlyEnabled?[]:['enabled','paused','archived']).map(s=>[s,statusNames[s]+' ('+count(s)+')'])],a.state,'活动状态')}${btn('reloadC','刷新活动','reload','icon')}</div></div>${res.source==='PostgreSQL'?`<div class="muted sources">SP 状态以数据库为准 · 组合内最近响应 ${when(res.db_time||p.db_time)||'暂无记录'}　领星补充 · ${when(res.extra_time)||'未获取'}</div>`:''}${codexMode(cfg)?'<div class="muted sources">点击搜索词分析后，程序汇总该活动的搜索词和指标，Codex 结合商品信息判断。分析不会修改广告。</div>':''}<div id="campRows"></div>`;
+ target.innerHTML=(res.pending_count?note('领星有 '+res.pending_count+' 个新 SP 活动尚未入库，已单独标记。'):'' )+(res.partial?note('领星补充数据暂未更新，非 SP 活动可能不完整。',true):'')+(res.stale?note('当前显示上次同步的活动。开始分析时，系统会重新查询活动信息。',true):'')+`<div class="ctools"><b>${onlyEnabled?'已启用活动':'广告活动'} <small>${list.length}</small></b><div class="actions">${search('campQ','搜索活动名称或 ID',a.q)}${select('type',[['','全部类型'],...[...new Set(list.map(c=>c.type))].map(t=>[t,t.toUpperCase()])],a.type,'广告类型')}${onlyEnabled?'':select('state',[['',onlyEnabled?'仅已启用':'全部状态'],...(onlyEnabled?[]:['enabled','paused','archived']).map(s=>[s,statusNames[s]+' ('+count(s)+')'])],a.state,'活动状态')}${btn('reloadC','刷新活动','reload','icon')}</div></div>${res.source==='PostgreSQL'?`<div class="muted sources">SP 状态以数据库为准 · 组合内最近响应 ${when(res.db_time||p.db_time)||'暂无记录'}　领星补充 · ${when(res.extra_time)||'未获取'}</div>`:''}${codexMode(cfg)?'<div class="muted sources">点击搜索词分析后，程序汇总该活动的搜索词和指标，Codex 结合商品信息判断。分析不会修改广告。</div>':''}<div id="campRows"></div>`;
  showCampRows()
 }
 function showCampRows(){
  const a=childState.get(active),rs=children.get(active);
  const items=rs.items.filter(c=>(!a.type||c.type===a.type)&&(!a.state||c.state===a.state)&&matches(a.q,c.name,c.campaign_id))
  .sort((a,b)=>Number(b.state==='enabled')-Number(a.state==='enabled')||bySpend(a,b));
- $('#campRows').innerHTML=!items.length?empty('没有符合条件的广告活动'):pages(items,a.page,12,'cpage',chunk=>table(['活动名称 / ID','类型','状态','点击','花费','订单','CPA','ACOS','操作'],chunk.map(c=>`<tr><td><div class="campname">${esc(c.name)}</div><div class="meta">${esc(c.campaign_id)}</div></td><td><small>${esc(c.type.toUpperCase())}</small></td><td>${badge(c.state)}<div class="meta">${c.pending_db?'领星 · 待入库':esc(c.state_source||'领星')}</div></td>${metricCols(c)}<td>${c.supports_terms?cfg.canAnalyze===false?'<span class="muted">远程分析未开启</span>':btn('analyze','搜索词分析','spark','soft sm',c.campaign_id,rs.stale||c.source_stale):'<span class="muted">暂无搜索词接口</span>'}</td></tr>`).join(''),'campaignTable'))
+ $('#campRows').innerHTML=!items.length?empty('没有符合条件的广告活动'):pages(items,a.page,12,'cpage',chunk=>table(['活动名称 / ID','类型','状态','点击','花费','订单','CPA','ACOS','操作'],chunk.map(c=>`<tr><td><div class="campname">${esc(c.name)}</div><div class="meta">${esc(c.campaign_id)}</div></td><td><small>${esc(c.type.toUpperCase())}</small></td><td>${badge(c.state)}<div class="meta">${c.pending_db?'领星 · 待入库':esc(c.state_source||'领星')}</div></td>${metricCols(c)}<td>${c.supports_terms?cfg.canAnalyze===false?'<span class="muted">远程分析未开启</span>':btn('analyze','搜索词分析','spark','soft sm',c.campaign_id):'<span class="muted">暂无搜索词接口</span>'}</td></tr>`).join(''),'campaignTable'))
 }
 
 async function analyze(c){
@@ -280,21 +282,27 @@ async function waitJob(id){
    await new Promise(r=>setTimeout(r,1000))
  }
 }
+function statisticsNotice(r){
+ const message=r.plan.review?.notice||r.plan.notes?.[0]||'搜索词数据已汇总，模型复核未完成。';
+ return note('<strong>仅统计</strong>　'+esc(message),true)
+}
 function reportHead(){
  const r=report,c=r.campaign;
- sheetList=workbookSheets(r.stats,r.plan);
+ sheetList=workbookSheets(r.stats,r.statisticsOnly?{...r.plan,statisticsOnly:true}:r.plan);
 
  main.innerHTML=`<div class="crumbs">${btn('home','广告组合','back','link')} / ${esc(c.portfolio_name)} / 搜索词报告 ${reportEdition(r)}${r.snapshot_of?' · 历史明细复算':''}</div>`+
  heading(esc(c.name),`${esc(c.store)}　${esc(c.type.toUpperCase())}　活动 ID ${esc(c.campaign_id)}　<span class="nobr">${esc(c.period)}</span>`,(cfg.canAnalyze===false?'':btn('rerun','重新分析','reload'))+btn('evidence','查看明细','search')+btn('export','导出明细','download','','csv')+btn('export','导出 Excel','download','primary','xlsx'))+
- (r.policy!==cfg.policy||archivedCombinations(r)?note('旧版报告保留当时的结论。点击「重新分析」将按当前规则另存新报告。',true):'')+
+ (c.directory_fallback?note('仅分析 · 当前活动使用最近同步的目录信息。可查看、复制和导出结果，无法提交广告变更。'):'')+
+ (statisticsOnly(r)?statisticsNotice(r):r.policy!==cfg.policy||archivedCombinations(r)?note('旧版报告保留当时的结论。点击「重新分析」将按当前规则另存新报告。',true):'')+
  `<section class="panel"><div id="tabs"></div><div id="results"></div></section>`;
  showResult()
 }
 function abaNote(a){
+ if(!a)return '';
  return note((a.month?esc(a.prior)+' → '+esc(a.month)+'　':'')+esc(a.note)+' 排名不代表商品自然位或广告位。'+(a.source&&a.index?` <a href="${esc(a.source)}" target="_blank" rel="noopener">月度变动 ↗</a>　<a href="${esc(a.index)}" target="_blank" rel="noopener">月度分析 ↗</a>`:''))
 }
 function abaCell(k){
- const m=report.aba.ranks[k];
+ const m=report.aba?.ranks?.[k];
  if(!m)return '—';
  const delta=m.now&&m.before?m.before-m.now:0;
  return `${n(m.before)} → ${n(m.now)}${delta?` <span class="${delta>0?'green':'red'}">${delta>0?'↑':'↓'}${n(Math.abs(delta))}</span>`:''}`
@@ -303,6 +311,7 @@ const recType=k=>k==='phrase'?'词组否定':'精准否定';
 const orderStatuses=new Map([['selected','已推荐'],['existing','已有完整词'],['negative','否定覆盖'],['excluded','未推荐'],['duplicate','重复组合']]);
 const harvestStatuses=new Map([['selected','收割'],['blocked','否定冲突'],['excluded','暂不收割'],['observe','未过门槛']]);
 function auditInfo(r){
+ if(statisticsOnly(r))return null;
  const v=r.plan.review;
  if(!v)return null;
  if(sub==='exact'&&Array.isArray(v.exactReview))return {
@@ -623,6 +632,7 @@ function guideBody(item){
  return '<dl class="guideBody">'+item[3].map(([label,value])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'
 }
 function guidePanel(key,r){
+ if(statisticsOnly(r))return '';
  if(!hasConflictReview(r)&&!v5Report(r)&&r.policy!=='dialogue-codex-v4')return '';
  const item=(archivedCombinations(r)?originalV10Guide:isCurrent(r)?ruleGuide:v9Report(r)?guideV9:v8Report(r)?guideV8:v7Report(r)?guideV7:v6Report(r)?guideV6:v5Report(r)?guideV5:previousGuide).find(x=>x[0]===key);
  if(!item)return '';
@@ -685,7 +695,7 @@ function showRules(key){
     <div class="ruleSectionHead"><h2>${number?'<span class="ruleNumber">'+number+'</span>':ico('book',18)}${esc(title)}</h2><a href="#rules" class="ruleReturn">返回目录</a></div>
     <p>${esc(summary)}</p>${guideBody([id,title,summary,details])}</article>`
  }).join('');
- main.innerHTML=heading('分析规则 <span class="ruleEdition">V10 · 双属性优先</span>','程序核算指标，Codex 结合本期数据复核。历史报告保留当时的规则和结论。',btn('home','返回广告组合','back'))+
+ main.innerHTML=heading('分析规则 <span class="ruleEdition">V10 · 双属性优先</span>','程序核算指标，Codex 结合本期数据复核。已取得明细但模型复核未完成时，报告标注「仅统计」，不提供操作建议。历史报告保留当时的规则和结论。',btn('home','返回广告组合','back'))+
    (!current?note('服务版本与本页不同。请在报告内查看生成时使用的规则。',true):'')+
    '<div class="guideLayout currentGuide"><aside class="panel guideMenu" aria-label="按模块查看规则">'+links+'</aside><div class="guideList">'+guideOverview()+list+'</div></div>';
  if(key===active)$('#guide-'+active).scrollIntoView({block:'start'})
@@ -694,15 +704,15 @@ function showRules(key){
 let workbookSheets,sheetList=[];
 function currentSheet(){return sheetList.find(item=>item.key===sub)}
 function showResult(){
- const r=report,item=currentSheet();
- $('#tabs').innerHTML=switcher(sheetList.map(x=>[x.key,x.name,x.key==='base'?null:n(x.rows.length)]),sub,'tab','tabs');
+ const r=report,item=currentSheet(),only=statisticsOnly(r);
+ $('#tabs').innerHTML=switcher(sheetList.map(x=>[x.key,x.name,x.key==='base'||(only&&x.key!=='roots')?null:n(x.rows.length)]),sub,'tab','tabs');
  const review=auditInfo(r);
  const controls=[
-  sub==='tests'&&(hasConflictReview(r)||v5Report(r))?batchMenu(r):'',
+  !only&&sub==='tests'&&(hasConflictReview(r)||v5Report(r))?batchMenu(r):'',
   search('subQ','搜索本表',subQ),
   review?btn('review',review.title,'info','sm'):'',
   sub==='roots'?btn('evidence','检索全部词段','search','sm','roots'):'',
-  r.counts[sub]?btn('copyList','复制词表','copy','sm'):''
+  !only&&r.counts[sub]?btn('copyList','复制词表','copy','sm'):''
  ].join('');
  $('#results').innerHTML=guidePanel(sub,r)+
    (sub==='phrase'&&hasV9Review(r)&&item.rows.length?note('按整个词根的实绩判断。表中数字与否定预览一致，按连续词组匹配统计。范围差异见判断说明。'):'')+
@@ -747,7 +757,7 @@ function sheetCell(sheet,row,index,col){
  let cl=primary?'mainCell':type>=0?'numeric':'word';
  if(primary)value='<b>'+value+'</b>';
  if(col===0&&['phrase','exact'].includes(sub)){
-  const live=cfg.write&&report.campaign.type==='sp'&&!report.snapshot_of&&isCurrent(report);
+  const live=cfg.write&&!report.campaign.directory_fallback&&report.campaign.type==='sp'&&!report.snapshot_of&&isCurrent(report);
   value+='<div class="inlinePreview">'+btn('preview',live?'执行否定':'否定预览','block','sm danger',v)+'</div>';
  }
  if(sub==='tests'&&col===4)value='<span class="badge '+((v==='主推'||v==='第一批')?'ok':(v==='需核实'||v==='条件补充')?'warn':'')+'">'+value+'</span>';
@@ -758,7 +768,7 @@ function resultTable(){
  const render=chunk=>table(sheet.headers,chunk.map(({cells,index})=>'<tr>'+
      cells.map((v,col)=>sheetCell(sheet,cells,index,col)).join('')+'</tr>').join(''),'resultRows workbook sheet-'+sheet.key);
  if(!items.length){
-   t.innerHTML=render([])+empty(subQ||testBatch?'未找到匹配的行':report.plan.empty?.[sheet.name]||'本期没有符合条件的记录');
+   t.innerHTML=render([])+empty(subQ||testBatch?'未找到匹配的行':report.plan.empty?.[sheet.name]||(statisticsOnly(report)?sheet.key==='roots'?'本次未识别出可列示的词根，可在明细中查看全部词段。':'模型复核未完成，本次不提供建议。':'本期没有符合条件的记录'));
    return
  }
  t.innerHTML=pages(items,rPage,25,'rpage',render);
@@ -770,7 +780,7 @@ function openEvidence(view='raw'){
  const r=report,a=r.aba,c=r.campaign,t=r.total,z=r.stats.counts,m=x=>money(x,c.currency);
  const excluded=r.rows.filter(x=>x.negative!=='none');
  detailScope=view||'raw';rowFilter='';
- modal('查看明细',`<div id="sourceDialog"><details class="panel explanation"><summary>${ico('info')}<b>整体基准与数据核对</b>${codexMode(r)?'<span>Codex 综合判断</span>':''}<span>${n(z.raw)} 条原始记录　·　排除 ${excluded.length} 条已否定　·　合并后 ${n(z.normalized)} 个搜索词${r.plan.core?'　·　核心词 '+esc(r.plan.core):''}</span>${ico('down',15)}</summary>
+ modal('查看明细',`<div id="sourceDialog"><details class="panel explanation"><summary>${ico('info')}<b>整体基准与数据核对</b>${statisticsOnly(r)?statisticsBadge:codexMode(r)?'<span>Codex 综合判断</span>':''}<span>${n(z.raw)} 条原始记录　·　排除 ${excluded.length} 条已否定　·　合并后 ${n(z.normalized)} 个搜索词${r.plan.core?'　·　核心词 '+esc(r.plan.core):''}</span>${ico('down',15)}</summary>
  <div class="content">${c.advertised_asins?.length?note('投放 ASIN　'+esc(c.advertised_asins.join('、'))):''}<div class="muted">报告生成于 ${when(r.time)}　币种 ${esc(c.currency)}　${esc(r.plan.basis)}</div>
  ${table(['统计范围','点击','花费','订单','销售额','CPA','ACOS'],[...(c.sql_total?[['数据库 SP 日报',c.sql_total]]:[]),['广告活动 · '+esc(c.activity_source||'领星'),c],['搜索词报告',r.stats.raw_total],['有效样本',t]].map(([title,o])=>`<tr><td>${title}</td><td>${n(o.clicks)}</td><td>${m(o.spend)}</td><td>${n(o.orders)}</td><td>${m(o.sales)}</td><td>${m(div(o.spend,o.orders))}</td><td>${pct(div(o.spend,o.sales))}</td></tr>`).join(''))}
  <ul>${[...new Set(r.plan.notes.filter(Boolean))].map(s=>`<li>${esc(s)}</li>`).join('')}</ul>${abaNote(a)}</div></details>
@@ -825,8 +835,8 @@ async function negative(q){
  let p;
  try{p=await api('negatives/preview',{report:report.id,kind:sub,term:q})}catch(e){dlg.close();throw e}
  if(!dlg.open)return;preview=p;
- const c=p.campaign,sp=c.type==='sp';
- modal('确认'+recType(p.kind),`<div class="pad">
+ const c=p.campaign,sp=c.type==='sp',analysisOnly=report.campaign.directory_fallback||c.directory_fallback;
+ modal(analysisOnly?'否定预览':'确认'+recType(p.kind),`<div class="pad">
  <div class="phrase">${esc(p.term)} ${btn('copy','复制','copy','sm',p.term)}</div>
  <b>${esc(c.name)}</b><div class="muted sp">${esc(c.store)} · ${esc(c.type.toUpperCase())} · ${esc(c.campaign_id)}<br>${esc(c.period)}</div>
  ${note(sp?'范围为整个广告活动，影响该活动下所有广告组。以下按合并词估算历史影响，实际匹配以平台为准。':'此广告类型不支持活动级否定。以下只显示合并词的历史表现。')}
@@ -834,11 +844,11 @@ async function negative(q){
  <div class="impact">${[['覆盖词',n(p.coverage)],['点击',n(p.clicks)],['花费',money(p.spend,c.currency)],['订单',n(p.orders)]].map(([l,v])=>`<div>${l}<b>${v}</b></div>`).join('')}</div>
  ${p.orders?`<div class="risk"><b>可能影响 ${n(p.orders)} 个历史订单</b>${p.conversions.map(x=>`<div>${esc(x.term)}　${n(x.orders)} 单</div>`).join('')}</div>`:''}
  ${guidePanel('operation',report)}
- ${p.allowed?`<label class="accept"><input type="checkbox" id="ack"> 我已核对活动、否定方式和成交风险，确认提交至领星</label>`:note(esc(p.reason),true)}
- </div><div class="modalfoot">${btn('close','关闭')}${btn('confirm','确认否定','block','solidRed','',true)}</div>`)
+ ${analysisOnly?note('仅分析 · 本报告不支持提交否定。'):p.allowed?`<label class="accept"><input type="checkbox" id="ack"> 我已核对活动、否定方式和成交风险，确认提交至领星</label>`:note(esc(p.reason),true)}
+ </div><div class="modalfoot">${btn('close','关闭')}${analysisOnly?'':btn('confirm','确认否定','block','solidRed','',true)}</div>`)
 }
 async function commit(){
- if(!preview?.allowed||!$('#ack')?.checked||busy)return;
+ if(!preview?.allowed||report?.campaign?.directory_fallback||preview.campaign?.directory_fallback||!$('#ack')?.checked||busy)return;
  busy=true;let token=preview.token;preview=null;
  modal('正在提交',loading('正在提交并核对领星回执，请勿重复操作…'));
  try{const r=await api('negatives/confirm',{token,confirmed:true});
@@ -862,7 +872,7 @@ function listHistory(){
  const t=$('#histRows');
  t.innerHTML=!rows.length?empty(historyQ?'未找到匹配的记录':'还没有分析报告，展开广告组合即可开始分析。',btn('home','查看组合','back')):pages(rows,histPage,15,'hpage',chunk=>table(['广告活动','分析周期','花费','订单','CPA','否定建议','生成时间','操作'],chunk.map(r=>{
   const c=r.campaign;
-  return `<tr><td><div class="campname">${esc(c.name)}</div><div class="meta">${esc(c.portfolio_name)} · ${esc(c.store)}</div></td><td>${esc(c.period)}</td><td>${money(r.total.spend,c.currency)}</td><td>${n(r.total.orders)}</td><td>${money(r.total.cpa,c.currency)}</td><td>${n(r.counts.exact+r.counts.phrase)}</td><td>${when(r.time)}<div class="meta">${reportEdition(r)} ${r.policy!==cfg.policy?'旧版报告':codexMode(r)?'Codex 综合判断':'当前规则'}</div></td><td>${btn('report','查看报告','','link',r.id)}${btn('xlsx','导出','download','sm',r.id)}</td></tr>`
+  return `<tr><td><div class="campname">${esc(c.name)}</div><div class="meta">${esc(c.portfolio_name)} · ${esc(c.store)}</div></td><td>${esc(c.period)}</td><td>${money(r.total.spend,c.currency)}</td><td>${n(r.total.orders)}</td><td>${money(r.total.cpa,c.currency)}</td><td>${statisticsOnly(r)?'—':n(r.counts.exact+r.counts.phrase)}</td><td>${when(r.time)}<div class="meta">${reportEdition(r)} ${statisticsOnly(r)?statisticsBadge:r.policy!==cfg.policy?'旧版报告':codexMode(r)?'Codex 综合判断':'当前规则'}</div></td><td>${btn('report','查看报告','','link',r.id)}${btn('xlsx','导出','download','sm',r.id)}</td></tr>`
  }).join(''),'hist'))
 }
 async function navigate(){

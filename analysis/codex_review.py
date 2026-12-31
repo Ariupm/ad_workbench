@@ -19,6 +19,10 @@ class ReviewError(RuntimeError):
     """Public message, deliberately never the CLI logs, prompt, or model output."""
 
 
+class InvalidReply(ReviewError):
+    """An empty or unreadable reply affects only the requested fields."""
+
+
 class _TransientLimit(ReviewError):
     """Only explicit short-term throttles can trigger a second attempt."""
 
@@ -152,12 +156,12 @@ def _run_once(prompt, schema):
             if result.returncode or errors or not reply.is_file():
                 raise _failure(result.stderr, errors)
             data = json.loads(reply.read_text("utf-8-sig"))
-            if not isinstance(data, dict) or not all(k in data for k in schema.get("required", ())):
-                raise ReviewError("Codex 返回的判断字段不完整，请重试。")
+            if not isinstance(data, dict) or not data:
+                raise InvalidReply("Codex 未返回判断内容。")
             return data
     except subprocess.TimeoutExpired:
         raise ReviewError("Codex 综合判断超时，请重试或调整 AMAZON_ADS_CODEX_TIMEOUT。") from None
     except (ValueError, AttributeError, TypeError):
-        raise ReviewError("Codex 未返回可解析的结构化判断，请重试。") from None
+        raise InvalidReply("Codex 未返回可解析的结构化判断。") from None
     except (OSError, subprocess.SubprocessError):
         raise ReviewError("Codex CLI 运行失败，请检查本机程序和临时目录权限。") from None

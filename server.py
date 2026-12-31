@@ -59,27 +59,51 @@ def check_window(start,end):
     except (TypeError,ValueError):
         invalid(422,'请选择截至昨天、跨度不超过 90 天的完整日期。')
     return f'{a} - {b}'
+def _cache_write(statement,*args):
+    try:
+        sql(statement,*args)
+    except sqlite3.Error:
+        # A successful live read does not depend on saving a directory snapshot.
+        print('目录缓存写入失败，继续使用本次实时结果。',flush=True)
+
+
 def get_cache(name,fetch,refresh=False):
     with lock:
         guard=guards.setdefault(name,threading.Lock())
     with guard:
-        db=sql('select * from cache where name=?',name)
-        if db and not refresh and time.time()-db[0]['updated']<DIRECTORY_TTL:
-            return dict(items=json.loads(db[0]['value']),updated=db[0]['stamp'],cached=True)
+        cached=None
+        try:
+            row=next(iter(sql('select * from cache where name=?',name)),None)
+            if row:
+                items=json.loads(row['value'])
+                fields={'profile_id','portfolio_id','name','state'}
+                if name.startswith('campaign/'):fields.update(('campaign_id','type'))
+                if not isinstance(items,list) or any(not isinstance(x,dict) or not fields<=x.keys() for x in items):
+                    raise ValueError()
+                age=time.time()-row['updated']
+                cached=dict(items=items,updated=row['stamp'],cached=True)
+                if not refresh and 0<=age<DIRECTORY_TTL:return cached
+        except (sqlite3.Error,ValueError,TypeError,KeyError):
+            cached=None
         try:
             try:data=fetch()
             except RuntimeError:
                 time.sleep(1)
                 data=fetch()
             if not isinstance(data,list):raise ValueError()
-            now=stamp()
-            sql('insert or replace into cache values (?,?,?,?)',name,time.time(),now,serial(data))
-            return dict(items=data,updated=now,cached=False)
+            value=serial(data)
         except Exception as err:
             print('目录读取失败',type(err).__name__,flush=True)
-            if db:
-                return dict(items=json.loads(db[0]['value']),updated=db[0]['stamp'],cached=True,stale=True)
+            if cached is not None:return dict(cached,stale=True)
             invalid(502,'暂时无法从领星读取完整目录。请检查本机领星 MCP 连接和授权后重试。')
+        now=stamp()
+        _cache_write('insert or replace into cache values (?,?,?,?)',name,time.time(),now,value)
+        return dict(items=data,updated=now,cached=False)
+
+
+class DirectoryUnavailable(HTTPException):
+    """Database availability failures only. Never substitute for rejected or inconsistent rows."""
+
 
 import configparser,importlib
 PG_FILE=STATE/'数据库连接.ini'
@@ -112,8 +136,8 @@ def backend(refresh=False):
                 pg_version=None
             return None
         params,pwd,plain=cfg
-        version=PG_FILE.stat().st_mtime_ns
         try:
+            version=PG_FILE.stat().st_mtime_ns
             pg=importlib.import_module('pg_catalogue')
             if version!=pg_version or not pg.status().get('connected') or (refresh and not pg.status().get('mapped')):
                 pg_version=None
@@ -124,6 +148,10 @@ def backend(refresh=False):
                 invalid(503,'已连接 PostgreSQL，暂未识别出可用的广告表。请核对 data/pg_schema.json 和目录映射。')
             return pg
         except HTTPException:raise
+        except PermissionError:
+            invalid(503,'数据库访问受限，请检查本机读取权限。')
+        except (RuntimeError,ImportError,OSError):
+            raise DirectoryUnavailable(503,'PostgreSQL 连接暂不可用。') from None
         except Exception:
             invalid(503,'PostgreSQL 连接失败，请检查本机配置、账号权限、网络和 SSL 选项。未使用缓存代替。')
 
@@ -138,6 +166,9 @@ def live_list(fn):
             items=fn()
         if not isinstance(items,list):raise ValueError()
         return dict(items=items,updated=stamp(),cached=False,source='PostgreSQL')
+    except HTTPException:raise
+    except RuntimeError:
+        raise DirectoryUnavailable(502,'PostgreSQL 目录查询暂不可用。') from None
     except Exception:
         invalid(502,'PostgreSQL 广告目录读取失败。请核对只读权限、表结构和映射后刷新。')
 
@@ -183,43 +214,86 @@ def combine_directory(pg,port,period,response,supplement):
                     pending_count=len(pending))
     return response
 
-def portfolios(period,refresh=False,enabled=False):
-    pg=backend(refresh)
+FALLBACK_SOURCE='领星 MCP（数据库未核实）'
+
+
+def _labels(period,refresh):
     def fetch():
-        items=catalog.portfolios(period)
-        return [p for p in items if p['name'].startswith(site_config.PREFIX)]
-    labels=get_cache('port/'+period,fetch,refresh)
+        return [p for p in catalog.portfolios(period) if p['name'].startswith(site_config.PREFIX)]
+    return get_cache('port/'+period+'/'+site_config.PREFIX,fetch,refresh)
+
+
+def _require_fresh(result):
+    if result.get('cached') or result.get('stale'):
+        invalid(503,'数据库目录不可用，未能通过领星重新核实目录。请检查连接和读取权限。')
+    return result
+
+
+def portfolios(period,refresh=False,enabled=False,*,verify=False):
+    labels=_labels(period,refresh or verify)
+    try:
+        pg=backend(refresh)
+        if pg:
+            response=live_list(lambda:pg.portfolios(period,enabled=enabled,labels=labels['items']))
+            response.update(source='PostgreSQL + 领星',labels_time=labels['updated'],stale=labels.get('stale',False))
+        else:
+            response=dict(labels,source='领星 MCP')
+    except DirectoryUnavailable:
+        if labels.get('cached') and not labels.get('stale'):labels=_labels(period,True)
+        response=dict(_require_fresh(labels),source=FALLBACK_SOURCE,directory_fallback=True)
     if refresh and not labels.get('stale'):
-        sql('update cache set updated=0 where name like ?', 'campaign/'+period+'/%')
-    if pg:
-        response=live_list(lambda:pg.portfolios(period,enabled=enabled,labels=labels['items']))
-        response.update(source='PostgreSQL + 领星',labels_time=labels['updated'],stale=labels.get('stale',False))
-    else:
-        response=labels
-        response['source']='领星 MCP'
+        _cache_write('update cache set updated=0 where name like ?', 'campaign/'+period+'/%')
     if enabled:response['items']=[p for p in response['items'] if p['state']=='enabled']
     response.update(interval=DIRECTORY_TTL,db_time=max((p.get('db_time') or '' for p in response['items']),default=''))
     return response
-def find_port(profile,pid,period):
-    matches=[p for p in portfolios(period)['items'] if str(p['profile_id'])==profile and str(p['portfolio_id'])==pid and p['name'].startswith(site_config.PREFIX)]
+
+
+def _select_port(result,profile,pid):
+    if result.get('stale'):invalid(503,'组合目录已过期，暂时无法核实归属。请刷新后重试。')
+    matches=[p for p in result['items'] if str(p['profile_id'])==profile and str(p['portfolio_id'])==pid
+             and p['name'].startswith(site_config.PREFIX)]
     if len(matches)!=1:invalid(404,'未在当前账号的指定组合中找到该组合。请刷新后重试。')
-    return matches[0]
+    return dict(matches[0])
+
+
+def find_port(profile,pid,period,verify=False):
+    result=portfolios(period,verify=verify)
+    port=_select_port(result,profile,pid)
+    if result.get('directory_fallback'):port['directory_fallback']=True
+    if verify or result.get('directory_fallback'):port['_verified_period']=period
+    return port
+
+
 def campaigns(port,period,refresh=False,enabled=False):
-    pg=backend(refresh)
+    # A successful SQL result, even an empty one, remains authoritative for SP.
+    # Only a failed connection/query can switch to an independently verified live list.
+    fallback=False
+    try:
+        pg=backend(refresh)
+        if pg:response=live_list(lambda:pg.campaigns(port,period,enabled=enabled))
+    except DirectoryUnavailable:
+        pg=None
+        fallback=True
+        if port.get('_verified_period')!=period:
+            port=_select_port(_require_fresh(_labels(period,True)),str(port['profile_id']),str(port['portfolio_id']))
+
     def fetch():
         data=catalog.campaigns(port,period)
         if any(str(c['profile_id'])!=str(port['profile_id']) or str(c['portfolio_id'])!=str(port['portfolio_id']) for c in data):
             raise ValueError()
         return [dict(c,portfolio_name=port['name'],period=period) for c in data]
-    key='/'.join(map(str,['campaign',period,port['profile_id'],port['portfolio_id']]))
+    key='/'.join(map(str,['campaign',period,port['profile_id'],port['portfolio_id'],port['name']]))
     if pg:
-        response=live_list(lambda:pg.campaigns(port,period,enabled=enabled))
         try:
             supplement=get_cache(key,fetch,refresh)
         except HTTPException:
             supplement=dict(items=[],stale=True)
         combine_directory(pg,port,period,response,supplement)
         response['db_time']=port.get('db_time')
+    elif fallback or port.get('directory_fallback'):
+        response=_require_fresh(get_cache(key,fetch,True))
+        response.update(source=FALLBACK_SOURCE,directory_fallback=True,
+                        items=[dict(c,directory_fallback=True,state_source=FALLBACK_SOURCE) for c in response['items']])
     else:
         response=get_cache(key,fetch,refresh)
         response['source']='领星 MCP'
@@ -275,7 +349,7 @@ class Selection(Input):
 def update(jobid,step,description,**extra):
     with lock:jobmap[jobid].update(step=step,message=description,**extra)
 def attach_listing(c,period):
-    if c.get('type')!='sp' or c.get('pending_db'):return
+    if c.get('type')!='sp' or c.get('pending_db') or c.get('directory_fallback'):return
     try:
         pg=backend()
         if not pg:return
@@ -300,14 +374,16 @@ FROM prod p LEFT JOIN LATERAL (
 def run(jobid,selected,period):
     try:
         update(jobid,1,'核实广告组合和活动归属')
-        port=find_port(selected.profile_id,selected.portfolio_id,period)
+        port=find_port(selected.profile_id,selected.portfolio_id,period,True)
         candidates=campaigns(port,period,refresh=True)
         if candidates.get('stale'):invalid(503,'活动目录已过期，请刷新目录后重试。')
         matches=[c for c in candidates['items'] if str(c['campaign_id'])==selected.campaign_id]
         if len(matches)!=1:invalid(404,'活动不属于所选组合，请刷新目录后重试。')
         c=matches[0]
         if c.get('source_stale'):invalid(503,'领星活动信息已过期，请刷新后重试。')
-        c['directory_source']='PostgreSQL' if 'db_time' in c else '领星 MCP'
+        if port.get('directory_fallback') or candidates.get('directory_fallback'):
+            c['directory_fallback']=True
+        c['directory_source']='PostgreSQL' if 'db_time' in c else candidates.get('source','领星 MCP')
         ref=c.pop('live',None)
         if ref and ref['name']!=c['name']:
             c['db_name']=c['name']
@@ -327,7 +403,9 @@ def run(jobid,selected,period):
                 time.sleep(1)
                 rows=catalog.terms(c,period)
         except catalog.NegativeEvidenceError as error:
-            invalid(422,str(error))
+            rows=getattr(error,'rows',None)
+            if not rows:invalid(422,str(error))
+            c['negative_details_missing']=True
         if not rows:invalid(422,'该活动在所选周期没有可分析的买家搜索词。可切换日期后重试。')
         update(jobid,3,'核对已否定行，合并单复数和尺寸写法')
         if c['currency']!='USD':
@@ -347,7 +425,13 @@ def run(jobid,selected,period):
 
 def analyze_and_save(jobid,c,rows,period,*,snapshot=None):
     """Live fetches and offline verification use identical statistics and decision code."""
-    analysis=engine.analyze(c,rows,period,progress=lambda message:update(jobid,4,message))
+    try:
+        analysis=engine.analyze(c,rows,period,progress=lambda message:update(jobid,4,message),
+                                best_effort=True,statistics_only=bool(c.get('negative_details_missing')))
+    except engine.ReviewError:
+        # Rebuild from the source rows. Never publish a half-reviewed recommendation.
+        update(jobid,4,'正在汇总搜索词明细和词根数据')
+        analysis=engine.analyze(c,rows,period,statistics_only=True)
     return _save_analysis(jobid,c,rows,period,analysis,snapshot=snapshot)
 
 def _save_analysis(jobid,c,rows,period,analysis,*,snapshot=None):
@@ -364,12 +448,19 @@ def _save_analysis(jobid,c,rows,period,analysis,*,snapshot=None):
     keys=set(st['terms'])|set(st['roots'])|set(plan['harvest'])
     for key,_ in plan['expand']: keys.add(key+' '+plan['core'])
     for attrs,batch,why,*chosen in plan['tests']:keys.add(' '.join(attrs+(chosen or [plan['core']])))
-    try:aba_result=aba.lookup(keys,c['country'],end)
-    except Exception:aba_result=dict(note='小 T 月榜暂不可用，未纳入判断。',ranks={},month='',prior='')
+    aba_result=dict(note='小 T 月榜暂不可用，未纳入判断。',ranks={},month='',prior='')
+    try:
+        result=aba.lookup(keys,c['country'],end)
+        if isinstance(result,dict):
+            aba_result.update(result)
+            aba_result['ranks']={k:v for k,v in (result.get('ranks') or {}).items() if isinstance(v,dict)}
+    except Exception:
+        aba_result.update(month='',ranks={})
     analysis['aba']=aba_result
     notes=plan.setdefault('notes',[])
     if c.get('usd_to_local'):
         notes.append(f"采用领星 {end[:7]} 月度企业汇率，按人民币同向汇率折算，1 USD 约合 {c['usd_to_local']:.6f} {c['currency']}。")
+    if c.get('directory_fallback'):notes.append('活动目录来自领星，本次仅供分析。')
     if c.get('pending_db'):notes.append('该 SP 活动来自领星，生成报告时尚未同步至 PostgreSQL。')
     if c.get('db_name'):notes.append('活动已改名。按相同店铺、组合和活动 ID 核对领星的新名称。')
 
@@ -393,10 +484,12 @@ def _save_analysis(jobid,c,rows,period,analysis,*,snapshot=None):
     counts={k:len(plan[k]) for k in ('phrase','exact','harvest','expand','tests')}
     report={'id':jobid,'policy':POLICY,'time':stamp(),'campaign':c,'total':st['total'],'counts':counts,
             'combinationMode':plan.get('review',{}).get('combinationMode')}
+    if plan.get('review',{}).get('mode')=='statistics_only':
+        report['statisticsOnly']=True
     payload={**analysis,**report}
     scope=str(c['profile_id'])+'/'+str(c['campaign_id'])
     sql('insert into reports values(?,?,?,?,?)',jobid,time.time(),scope,serial(report),serial(payload))
-    update(jobid,5,'分析完成',status='done')
+    update(jobid,5,'统计完成' if report.get('statisticsOnly') else '分析完成',status='done')
 
 @app.post('/api/analyze')
 def analyze(sel:Selection):
@@ -481,6 +574,7 @@ def match(q,kind,term):
     return q==term if kind=='exact' else ' '+term+' ' in ' '+q+' '
 def preview(sel):
     r=get_report(sel.report)
+    if r.get('statisticsOnly'):invalid(400,'本报告仅含统计数据，没有否定建议。')
     if not any(z[0]==sel.term for z in r['plan'][sel.kind]):invalid(400,'仅支持本次分析推荐的否定词。')
     c=r['campaign']
     keys=[(k,v) for k,v in r['stats']['terms'].items() if match(k,sel.kind,sel.term)]
@@ -491,6 +585,7 @@ def preview(sel):
     if c['type'].lower()!='sp':reason='仅支持 SP 活动级否定，该类型不执行写入。'
     elif not negatives.enabled():reason='领星只读模式，当前可预览和复制，不会提交。'
     elif r.get('snapshot_of'):reason='历史明细复算仅用于对照，请重新读取当前活动。'
+    elif c.get('directory_fallback'):reason='活动目录来自领星，本次仅供分析。'
     elif c.get('pending_db'):reason='此 SP 活动尚未入库，待数据库同步后请重新分析。'
     elif c['state'].lower()!='enabled':reason='活动未启用，不能执行。'
     elif r.get('time') and r.get('policy')!=POLICY:reason='这是旧规则报告，请按当前规则重新分析。'

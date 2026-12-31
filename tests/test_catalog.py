@@ -86,6 +86,16 @@ class ReportTests(unittest.TestCase):
             c.terms(CAMP, PERIOD)
         self.assertEqual(self.read.call_count, 3)
 
+    def test_optional_metrics_are_unknown_not_zero(self):
+        import engine
+        self.read.return_value=[COUNTS,detail(impressions=None,sales="--")]
+        rows=c.terms(CAMP,PERIOD)
+        totals=engine.analyze(CAMP,rows,PERIOD,statistics_only=True)["stats"]["total"]
+        self.assertEqual(totals["clicks"],4)
+        self.assertEqual(totals["cpa"],1.25)
+        for field in ("impressions","sales","ctr","acos"):
+            self.assertIsNone(totals[field])
+
     def test_reject_mixed_scope_or_invalid_rows(self):
         for bad in [dict(profile_id=12), dict(portfolio_id=22), dict(campaign_id=32),
                     dict(campaign_name='另一活动'), dict(portfolio_name='示例-另一组合'),

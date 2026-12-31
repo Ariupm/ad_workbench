@@ -29,10 +29,25 @@ def line(q,x):
             round(x['cpa'],4) if x.get('cpa') is not None else None,
             round(100*x['acos'],3) if x.get('acos') is not None else None]
 
-def reader(request,check,review_error):
+def _text(value):
+    return value.strip() if isinstance(value,str) else ""
+
+def _word(value):
+    return " ".join(_text(value).casefold().split())
+
+def _list(value):
+    return value if isinstance(value,list) else []
+
+def reader(request,check,review_error,*,partial=False):
     def ask(task,payload,schema,convert):
         extra=""
         body=json.dumps(payload,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+        if partial:
+            try:
+                answer=request(task+"\nDATA_JSON\n"+body,schema)
+            except review_error:
+                return None
+            return convert(answer) if isinstance(answer,dict) else None
         for _ in range(3):
             answer=request(task+extra+"\nDATA_JSON\n"+body,schema)
             try:
@@ -62,27 +77,53 @@ def root_evidence(stats,labels,titles,currency):
 
 def select_roots(stats,plan,titles,ask,progress):
     progress('按覆盖与成交表现提炼代表词根，为两个拓词模块选出同一批有效属性')
-    data=root_evidence(stats,plan.get("rootLabels",plan["categories"]),titles,plan["currency"])
+    labels=plan.get("rootLabels",plan["categories"])
+    data=root_evidence(stats,labels,titles,plan["currency"])
     data.update(core=plan["core"],coreReason=plan.get("coreReason",""),negativeRoots=list(dict(plan["phrase"])))
     candidates={r[0] for r in data['rootData']}
+    partial='incomplete' in plan
     def decode(reply):
         selected={};sources={};tiers={}
-        for group in reply['frequency']:
-            category=group['category'].strip()
-            if not category:raise ValueError('需要词根分类')
-            for raw in group['terms']:
-                q=raw.strip().casefold()
-                if q not in candidates:raise ValueError('词根应来自 rootData，请核对 '+q)
-                selected.setdefault(q,category)
-        for row in reply['sources']:
-            q=row['term'].strip().casefold()
-            if q==plan['core'] or q not in selected or stats['roots'][q]['orders']<3 or not row['reason'].strip():
-                raise ValueError('核对属性词根的词频依据、说明和至少3单条件 '+q)
-            if row['tier'] not in TIERS:raise ValueError('请注明属性主推、补充或条件补充')
+        for group in _list(reply.get('frequency')):
+            if not isinstance(group,dict):continue
+            category=_text(group.get('category'))
+            for raw in _list(group.get('terms')):
+                q=_word(raw)
+                if q in candidates:
+                    if category:
+                        selected[q]=category
+                    else:
+                        selected.setdefault(q,labels.get(q) or "待核实属性")
+        if partial and not selected and reply.get('frequency')!=[]:
+            return None
+        dropped=not isinstance(reply.get('sources'),list)
+        ambiguous=set()
+        for row in _list(reply.get('sources')):
+            if not isinstance(row,dict):
+                dropped=True
+                continue
+            q=_word(row.get('term')) if partial else row['term'].strip().casefold()
+            reason=_text(row.get('reason'))
+            tier=row.get('tier')
+            if q==plan['core'] or q not in selected or stats['roots'][q]['orders']<3 or not reason:
+                if not partial:raise ValueError('核对属性词根的词频依据、说明和至少3单条件 '+q)
+                dropped=True
+                continue
+            if tier not in TIERS:
+                if not partial:raise ValueError('请注明属性主推、补充或条件补充')
+                dropped=True
+                continue
             if q in data['negativeRoots']:continue
-            sources[q]=row['reason'].strip()
-            tiers[q]=row['tier']
-        return selected,sources,tiers,reply['summary'].strip()
+            if partial and (q in ambiguous or (q in tiers and tiers[q]!=tier)):
+                ambiguous.add(q)
+                sources.pop(q,None)
+                tiers.pop(q,None)
+                dropped=True
+                continue
+            sources[q]=reason
+            tiers[q]=tier
+        if partial and dropped:plan['incomplete'].extend(('数据型拓词','人造组合测试'))
+        return selected,sources,tiers,_text(reply.get('summary'))
     if not data['rootData']:return {},{},{},'本期无可用词根数据。'
     schema=FOCUS
     if len(candidates)<=220 and sum(len(q.encode("utf8")) for q in candidates)<=6000:
@@ -90,8 +131,11 @@ def select_roots(stats,plan,titles,ask,progress):
         schema=obj(frequency=many(obj(category=STR,terms=many(word))),
                    sources=many(obj(term=word,reason=STR,tier=dict(type="string",enum=list(TIERS)))),
                    summary=STR)
-    return ask(ROOT_TASK+"\n只在 summary 和 reason 中写分析。词根字段只复制 rootData 第一列的原文。",data,schema,decode)
-
+    result=ask(ROOT_TASK+"\n只在 summary 和 reason 中写分析。词根字段只复制 rootData 第一列的原文。",data,schema,decode)
+    if partial and result is None:
+        plan['incomplete'].extend(('词根词频','数据型拓词','人造组合测试'))
+        return {q:v for q,v in labels.items() if q in candidates},{},{},''
+    return result
 
 
 def blocked_reason(risk):
@@ -111,12 +155,18 @@ def singles(stats,plan,titles,attrs,ask,progress,conflicts):
     if not attrs or not core:return
     terms=stats['terms']
     tiers=review['attributeTiers']
+    partial='incomplete' in plan
+    pending_harvest={x['term'] for x in review.get('harvestReview',[]) if x['status']=='unreviewed'}
     candidates=[]
     for a in sorted(attrs,key=lambda q:TIERS.index(tiers[q])):
         word=a+' '+core
         risk=conflicts(word,stats['negatives'],plan)
         rec=dict(term=word,attribute=a,batch=tiers[a],conflicts=risk)
         ledger.append(rec)
+        if partial and word in pending_harvest:
+            rec['status']='unreviewed'
+            plan['incomplete'].append('数据型拓词')
+            continue
         if risk:
             rec.update(status='excluded',reason=blocked_reason(risk))
             continue
@@ -128,20 +178,31 @@ def singles(stats,plan,titles,attrs,ask,progress,conflicts):
     def decode(reply):
         decisions={}
         pending={x['term'] for x in candidates}
-        for row in reply['decisions']:
-            word=row['term'].strip().casefold()
-            if word not in pending or not row['reason'].strip() or row['status'] not in ('selected','excluded'):
-                raise ValueError('每个待核完整词原样返回一次，须有判断与依据 '+word)
+        for row in _list(reply.get('decisions')):
+            if not isinstance(row,dict):continue
+            word=_word(row.get('term')) if partial else row['term'].strip().casefold()
+            reason=_text(row.get('reason'))
+            if word not in pending or not reason or row.get('status') not in ('selected','excluded'):
+                if not partial:raise ValueError('每个待核完整词原样返回一次，须有判断与依据 '+word)
+                pending.discard(word)
+                decisions.pop(word,None)
+                continue
             pending.remove(word)
-            decisions[word]=(row['status'],row['reason'].strip())
-        if pending:raise ValueError('缺少完整词复核 '+str(sorted(pending)))
+            decisions[word]=(row['status'],reason)
+        if pending and not partial:raise ValueError('缺少完整词复核 '+str(sorted(pending)))
         return decisions
     data=dict(total=stats['total'],currency=plan['currency'],titles=titles,format=FIELDS,core=core,candidates=candidates)
     verdicts=ask(SINGLE_TASK,data,SINGLES,decode)
+    if partial and len(verdicts or {})!=len(candidates):
+        plan['incomplete'].append('数据型拓词')
+        verdicts=verdicts or {}
     review['rounds']+=1
     for rec in ledger:
         q=rec['term']
-        if rec['conflicts']:continue
+        if 'status' in rec:continue
+        if partial and q not in verdicts:
+            rec['status']='unreviewed'
+            continue
         status,why=verdicts[q]
         rec.update(status=status,reason=why)
         if status=='selected':
@@ -169,10 +230,14 @@ def orders(stats,plan,seen,titles,attrs,ask,progress,conflicts):
     plan['tests']=[]
     core=plan['core']
     if len(attrs)<2 or not core:
-        review['groupSummary']='有效属性不足两个或核心词未确定，本期跳过人造组合。'
+        if '人造组合测试' not in plan.get('incomplete',[]):
+            review['groupSummary']='有效属性不足两个或核心词未确定，本期跳过人造组合。'
         return
     tiers=review['attributeTiers']
     held=set(plan['harvest'])|{q+' '+core for q,_ in plan['expand']}
+    partial='incomplete' in plan
+    pending={x['term'] for key in ('harvestReview','expansionReview')
+             for x in review.get(key,[]) if x['status']=='unreviewed'}
     context=dict(total=stats['total'],currency=plan['currency'],titles=titles,format=FIELDS,
         campaignHint=plan.get('attributeHints',[]),core=core,coreReason=plan.get('coreReason',''),
         source=[line(q,stats['roots'][q])+[reason,tiers[q]] for q,reason in attrs.items()],
@@ -184,25 +249,52 @@ def orders(stats,plan,seen,titles,attrs,ask,progress,conflicts):
 
     def design(size,task,extra):
         def decode(reply):
-            summary=reply['summary'].strip()
-            if not summary:raise ValueError('请说明本轮组合判断。')
-            for item in reply['suggestions']:
-                if not item['orders'] or not item['why'].strip():
-                    raise ValueError('请写明推荐的词序与判断依据。')
+            summary=_text(reply.get('summary'))
+            if not partial and not summary:raise ValueError('请说明本轮组合判断。')
+            rows=reply.get('suggestions')
+            if partial and not isinstance(rows,list):return None
+            suggestions=[]
+            dropped=False
+            for item in rows:
+                if (not isinstance(item,dict) or not _list(item.get('orders'))
+                        or not _text(item.get('why')) or not isinstance(item.get('condition',''),str)):
+                    if not partial:raise ValueError('请写明推荐的词序与判断依据。')
+                    dropped=True
+                    continue
+                orders=[]
                 for part in item['orders']:
+                    if partial:
+                        part=[_word(a) for a in _list(part)]
                     if len(set(part))!=size or len(part)!=size or not set(part)<=attrs.keys():
-                        raise ValueError(f'本轮请从 source 选择 {size} 个不同的完整属性，勿拆词或加入核心词。')
-                    if set(part)!=set(item['orders'][0]):
-                        raise ValueError('同一组内须为相同属性的不同词序。')
-            return reply
+                        if not partial:raise ValueError(f'本轮请从 source 选择 {size} 个不同的完整属性，勿拆词或加入核心词。')
+                        dropped=True
+                        continue
+                    if orders and set(part)!=set(orders[0]):
+                        if not partial:raise ValueError('同一组内须为相同属性的不同词序。')
+                        dropped=True
+                        continue
+                    orders.append(part)
+                if orders:suggestions.append(dict(orders=orders,why=item['why'],condition=item.get('condition','')))
+            if not partial:return reply
+            if not suggestions and (rows or not summary):return None
+            if dropped:plan['incomplete'].append('人造组合测试')
+            return dict(summary=summary,suggestions=suggestions)
         report=ask(task,dict(context,size=size,**extra),DESIGN,decode)
         review['rounds']+=1
+        if partial and report is None:
+            plan['incomplete'].append('人造组合测试')
+            return None
         for row in report['suggestions']:
             why,condition=row['why'].strip(),row['condition'].strip()
-            family=dict(attributes=row['orders'][0],reason=why)
-            families.append(family)
+            family=None
             for part in row['orders']:
                 q=' '.join((*part,core))
+                if partial and q in pending:
+                    plan['incomplete'].append('人造组合测试')
+                    continue
+                if family is None:
+                    family=dict(attributes=part,reason=why)
+                    families.append(family)
                 risk=conflicts(q,stats['negatives'],plan)
                 note=condition or ' '.join(attrs[a] for a in part if tiers[a]=='条件补充')
                 rec=dict(term=q,attributes=part,core=core,batch=batch_for(part,note),conflicts=risk,
@@ -220,12 +312,15 @@ def orders(stats,plan,seen,titles,attrs,ask,progress,conflicts):
 
     progress('依据成交与未成交搜索词设计主推和补充两属性组合，核对正反词序')
     pairs=design(2,PAIR_TASK,{})
+    if partial and pairs is None:
+        review.update(pairSummary='',tripleSummary='')
+        return
     review['pairSummary']=pairs['summary']
     review['tripleSummary']='有效属性不足三个，跳过三属性补充。'
     if len(attrs)>=3:
         progress('结合实际数据和两属性方案，判断是否有充分依据再少量补充三属性测试')
         triples=design(3,TRIPLE_TASK,dict(pairPlan=pairs))
-        review['tripleSummary']=triples['summary']
+        review['tripleSummary']=triples['summary'] if triples is not None else ''
     selected=set()
     for rec in sorted(ledger,key=lambda x:BATCHES.index(x['batch'])):
         if rec['status']!='selected':continue
@@ -254,11 +349,17 @@ def apply(stats,plan,seen,titles,ask,progress,harvest,conflicts):
     cores={core:plan.get('coreReason','')} if core else {}
     review.update(detailCategories=dict(labels),focusSummary=summary,combinationRoots=list(attrs),
                   attributeReasons=attrs,attributeTiers=tiers,coreExpressions=cores)
-    plan['notes'].append('词频按包含该词根的不同合并搜索词统计，含出单和未出单流量。表内展示本期有代表性的词根，分项重叠，不能相加。')
+    if '词根词频' in plan.get('incomplete',[]):
+        plan['notes'].append('词频按包含该词根的不同完整搜索词统计。各词根可能重叠，不能相加。')
+    else:
+        plan['notes'].append('词频按包含该词根的不同合并搜索词统计，含出单和未出单流量。表内展示本期有代表性的词根，分项重叠，不能相加。')
     if summary:plan['notes'].append(summary)
     if attrs:plan['notes'].append('单属性拓词与人造组合共用的有效属性包括'+'、'.join(attrs)+'。')
     singles(stats,plan,titles,attrs,ask,progress,conflicts)
     orders(stats,plan,seen,titles,attrs,ask,progress,conflicts)
+    if 'incomplete' in plan:
+        for key in ('harvestReview','expansionReview'):
+            review[key]=[row for row in review[key] if row['status']!='unreviewed']
     review['conflicts']={r['term']:r['conflicts'] for r in review['harvestReview']
                          if r['status']=='selected' and r.get('conflicts')}
     if review['conflicts']:

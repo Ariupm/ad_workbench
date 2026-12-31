@@ -53,6 +53,7 @@ def review_harvest(stats, plan, ask, progress=None):
     gaps = {q: _gaps(terms[q], floor, plan["currency"]) for q in converting}
     eligible = [q for q in converting if not gaps[q]]
     checked = {}
+    partial = "incomplete" in plan
 
     # Bound the request, never the number of eligible queries.
     for start in range(0, len(eligible), 80):
@@ -62,15 +63,26 @@ def review_harvest(stats, plan, ask, progress=None):
 
         def convert(reply):
             results = {}
-            for row in reply["harvestReview"]:
-                q = row["term"]
-                if (q not in batch or q in results or row["status"] not in ("selected", "excluded")
-                        or not row["reason"].strip()):
-                    raise ValueError("每个入围完整词须按原词面回答一次，附收割结论及判断理由")
-                results[q] = (row["status"], row["reason"].strip())
-            missing = [q for q in batch if q not in results]
-            if missing:
-                raise ValueError("漏答完整搜索词 " + "、".join(missing))
+            pending = set(batch)
+            rows = reply.get("harvestReview") if partial else reply["harvestReview"]
+            if partial and not isinstance(rows, list):
+                return {}
+            for row in rows:
+                if partial and (not isinstance(row, dict) or not isinstance(row.get("term"), str)):
+                    continue
+                q = " ".join(row["term"].casefold().split()) if partial else row["term"]
+                reason = row.get("reason")
+                if (q not in pending or row.get("status") not in ("selected", "excluded")
+                        or not isinstance(reason, str) or not reason.strip()):
+                    if not partial:
+                        raise ValueError("每个入围完整词须按原词面回答一次，附收割结论及判断理由")
+                    pending.discard(q)
+                    results.pop(q, None)
+                    continue
+                pending.remove(q)
+                results[q] = (row["status"], reason.strip())
+            if pending and not partial:
+                raise ValueError("漏答完整搜索词 " + "、".join(q for q in batch if q in pending))
             return results
 
         # Do not expose negative status to the quality reviewer.
@@ -78,13 +90,22 @@ def review_harvest(stats, plan, ask, progress=None):
         payload = dict(currency=plan["currency"], period=plan["period"], total=stats["total"],
                        harvestFloor=floor, harvestEligible=batch,
                        terms={q: {k: terms[q].get(k) for k in fields} for q in batch})
-        checked.update(ask(HARVEST_TASK, payload, HARVEST_SCHEMA, convert))
+        verdicts = ask(HARVEST_TASK, payload, HARVEST_SCHEMA, convert)
+        if partial and verdicts is None:
+            continue
+        checked.update(verdicts)
+
+    if partial and len(checked) != len(eligible):
+        plan["incomplete"].append("优质词收割")
 
     ledger, selected, notes = [], {}, []
     selected_conflicts = 0
     for q in eligible + [word for word in converting if gaps[word]]:
         if gaps[q]:
             status, reason = "observe", "、".join(gaps[q]) + "。"
+        elif partial and q not in checked:
+            ledger.append(dict(term=q, status="unreviewed"))
+            continue
         else:
             status, reason = checked[q]
 
@@ -106,6 +127,7 @@ def review_harvest(stats, plan, ask, progress=None):
     review["rounds"] = review.get("rounds", 0) + (len(eligible) + 79) // 80
     review["harvestReview"] = ledger
     plan.update(harvest=list(selected), harvestReasons=selected)
-    plan["notes"].append(f"优质词复核。{len(converting)} 个完整词有订单，{len(eligible)} 个达到三项数值条件，"
+    heading = "优质词收割" if partial else "优质词复核"
+    plan["notes"].append(f"{heading}。{len(converting)} 个完整词有订单，{len(eligible)} 个达到三项数值条件，"
                          f"收割 {len(selected)} 个，其中 {selected_conflicts} 个需核对否定范围。优先精准，其次词组。")
     plan["notes"].extend(notes)

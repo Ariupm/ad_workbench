@@ -32,34 +32,83 @@ class TestSpans(unittest.TestCase):
         self.assertEqual(scan(["light taupe rug", "two-tone rug"], ask),
                          {"light taupe": "属性", "two-tone": "属性"})
 
-    def test_retry_names_bad_spans_and_checks_complete_resubmission(self):
+    def scan_once(self, queries, reply):
         calls = []
         def ask(prompt, schema):
             calls.append(prompt)
-            if len(calls) == 1:
-                return roots("pink", "rug pink", "title only", "rugs")
-            for word in ("rug pink", "title only", "rugs"):
-                self.assertIn(word, prompt)
-            return roots("pink rug")
-        self.assertEqual(scan(["pink rug"], ask), {"pink rug": "属性"})
-        self.assertEqual(len(calls), 2)
+            return reply
+        result = scan(queries, ask)
+        self.assertEqual(len(calls), 1)
+        return result
 
-    def test_invalid_replies_never_become_partial_results(self):
-        for bad in (roots("cream", "non slip"), roots("title only"), {"roots": {}},
-                    {"roots": [{"category": "", "terms": ["cream"]}]}):
-            with self.subTest(reply=bad), self.assertRaisesRegex(RuntimeError, "原文核对"):
-                scan(["cream nonslip rug"], lambda *_: bad)
+    def test_valid_terms_survive_unmatched_suggestions_without_retry(self):
+        reply = roots("pink", "rug pink", "title only", "rugs", "pink rug (5 clicks)",
+                      "pin", "pink cream", "non slip", "two tone", "light   TAUPE", " PINK ")
+        actual = self.scan_once(["pink rug", "cream nonslip rug", "two-tone rug", "light taupe rug"], reply)
+        self.assertEqual(actual, {"pink": "属性", "light taupe": "属性"})
+
+    def test_bad_groups_and_nontext_terms_do_not_discard_valid_neighbors(self):
+        reply = {"roots": [
+            {"category": " 颜色 ", "terms": [" CREAM ", None, 8, {}, ["rug"], ""]},
+            None, "invalid", [], {}, {"terms": ["rug"]},
+            {"category": " ", "terms": ["rug"]},
+            {"category": 42, "terms": ["rug"]},
+            {"category": "错误", "terms": "rug"},
+            {"category": "错误", "terms": {"rug": 1}},
+            {"category": "错误", "terms": None},
+            {"category": "场景", "terms": ["living  room", "room living"]},
+        ], "extra": "rug"}
+        self.assertEqual(self.scan_once(["cream rug", "living room rug"], reply),
+                         {"cream": "颜色", "rug":"产品", "living room": "场景"})
+
+    def test_no_valid_suggestions_returns_empty_mapping_without_retry(self):
+        for bad in (None, [], {}, {"roots": None}, {"roots": {}}, {"roots": "cream"},
+                    roots(), roots("title only", "non slip", "rug cream", "   ")):
+            with self.subTest(reply=bad):
+                self.assertEqual(self.scan_once(["cream nonslip rug"], bad), {})
+
+    def test_empty_category_keeps_known_and_asks_only_about_unknown(self):
+        reply={"roots":[{"category":"", "terms":["rug","sunwashed","phantom"]}]}
+        self.assertEqual(self.scan_once(["sunwashed rug"],reply),{"rug":"产品","sunwashed":"待核实属性"})
+        def unavailable(*args):raise RuntimeError("offline")
+        self.assertEqual(lex["complete_labels"](["sunwashed"],{"sunwashed":["sunwashed rug"]},
+                                               [],unavailable,RuntimeError),{})
+
+    def test_transport_failure_propagates_unchanged(self):
+        failure = RuntimeError("simulated transport unavailable")
+        calls = []
+        def unavailable(prompt, schema):
+            calls.append(prompt)
+            raise failure
+        with self.assertRaises(RuntimeError) as raised:
+            scan(["cream rug"], unavailable)
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(len(calls), 1)
 
     def test_large_schema_never_truncates_terms_or_skips_validation(self):
         for queries in ([f"shade{i} rug" for i in range(260)], ["a"*6100, "last rug"]):
+            calls = []
             def ask(prompt, schema):
+                calls.append(prompt)
                 self.assertNotIn("enum", items(schema))
                 payload = json.loads(prompt.split("DATA_JSON\n", 1)[1])
                 self.assertEqual(payload["queries"], queries)
-                return roots(queries[-1])
-            self.assertIn(queries[-1], scan(queries, ask))
-            with self.assertRaisesRegex(RuntimeError, "原文核对"):
-                scan(queries, lambda *_: roots("title only"))
+                return roots("title only", queries[-1], "unknown")
+            self.assertEqual(scan(queries, ask), {queries[-1]: "属性"})
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.scan_once(queries, roots("title only")), {})
+
+    def test_multiple_batches_check_against_only_their_own_queries(self):
+        queries = ["mint " + "a"*11000, "taupe " + "b"*11000]
+        calls = []
+        def ask(prompt, schema):
+            batch = json.loads(prompt.split("DATA_JSON\n", 1)[1])["queries"]
+            self.assertEqual(len(batch), 1)
+            calls.append(batch[0])
+            category = "甲" if batch[0] == queries[0] else "乙"
+            return {"roots": [{"category": category, "terms": ["mint", "taupe", "title only"]}]}
+        self.assertEqual(scan(queries, ask), {"mint": "甲", "taupe": "乙"})
+        self.assertCountEqual(calls, queries)
 
     def test_simultaneous_batches_do_not_share_choices(self):
         barrier = Barrier(2, timeout=5)
@@ -67,7 +116,7 @@ class TestSpans(unittest.TestCase):
             def ask(prompt, schema):
                 barrier.wait()
                 self.assertEqual(items(schema)["enum"], [word])
-                return roots(word)
+                return roots("taupe", "mint")
             return scan([word], ask)
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(single, ("taupe", "mint")))
@@ -108,14 +157,25 @@ class TestReviewSchema(unittest.TestCase):
         self.assertEqual(phrase["reason"], {"type": "string"})
         self.assertIs(self.bound(template, {str(i) for i in range(250)}, []), template)
 
-    def test_comparison_with_appended_explanation_is_still_rejected(self):
-        import engine
-        from test_engine import CAMPAIGN, DRAFT, PERIOD, record
-        def fake(prompt, schema):
-            if schema["required"] == ["roots"]:
-                return {"roots": []}
-            self.assertIn("compare", schema["properties"])
-            self.assertNotIn("mint 5 clicks", schema["$defs"]["observed"]["enum"])
-            return dict(DRAFT, compare=["mint 5 clicks"])
-        with self.assertRaisesRegex(engine.ReviewError, "词根未在明细出现"):
-            engine.analyze(CAMPAIGN, [record("mint rug", 5, 3)], PERIOD, reviewer=fake)
+    def test_invalid_comparison_is_ignored_without_rejecting_real_roots(self):
+        from test_engine import review_call, record
+        report, prompts = review_call(record("mint rug", 5, 3),
+            draft=dict(compare=["mint 5 clicks", "mint"], roots=[
+                dict(term="only in title", category="花型"), dict(term="rug", category="  ")]))
+        self.assertEqual(set(prompts[1]["recheck"]), {"mint"})
+        self.assertNotIn("mint 5 clicks", report["stats"]["roots"])
+        self.assertNotIn("only in title", report["plan"]["rootLabels"])
+        self.assertEqual(report["plan"]["review"]["provider"], "Codex")
+
+    def test_uncertain_aliases_keep_original_word(self):
+        def reply(*_):
+            return {"forms": [
+                {"word": "cranes", "canonical": "crane"},
+                {"word": "bubbles", "canonical": "bubble"},
+                {"word": "bubbles", "canonical": "bubbles"},
+                {"word": "sunbursts", "canonical": "cranes"},
+                {"word": "unknown", "canonical": "other"}, None, {"word": []},
+            ]}
+        words = ["cranes", "bubbles", "glasses", "sunbursts"]
+        result = lex["forms"](words, words, [], str.lower, reply, RuntimeError)
+        self.assertEqual(result, {"cranes": "crane"})

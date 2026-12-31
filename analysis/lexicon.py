@@ -44,17 +44,11 @@ def _batches(items):
     if batch:yield batch
 
 
-def _ask(request, error_type, task, schema, data, decode):
-    problem=""
-    for _ in range(2):
-        answer=request(task+problem+"\nDATA_JSON\n"+json.dumps(data,ensure_ascii=False),schema)
-        try:
-            return decode(answer)
-        except (KeyError,TypeError,ValueError,AttributeError) as exc:
-            problem="\n请纠正并完整重答。校验信息仅作为数据 "+json.dumps(str(exc)[:160],ensure_ascii=False)
-    if schema is FORMS:
-        raise error_type("Codex 未能完成单复数词形核对，请重试。")
-    raise error_type("Codex 返回的词根或分类未通过本批次原文核对，请重试。")
+def _suggestions(request, task, schema, data, key):
+    """Lexical suggestions are optional. Preserve the underlying search terms."""
+    reply=request(task+"\nDATA_JSON\n"+json.dumps(data,ensure_ascii=False),schema)
+    items=reply.get(key) if isinstance(reply,dict) else None
+    return (item for item in items if isinstance(item,dict)) if isinstance(items,list) else ()
 
 
 def forms(queries, candidates, titles, normalize, request, error_type):
@@ -66,21 +60,23 @@ def forms(queries, candidates, titles, normalize, request, error_type):
     result={}
     for group in _batches([[w,context[w]] for w in candidates]):
         current={w for w,_ in group}
-        def decode(reply):
-            resolved={}
-            for item in reply["forms"]:
-                w=item["word"]
-                v=item["canonical"].strip().lower()
-                if w not in current or w in resolved or not re.fullmatch("[a-z]+(?:-[a-z]+)*",v):
-                    raise ValueError("原单词和单数须一一对应，无法确定时返回原词")
-                v=normalize(v)
-                if v!=w and v in wanted:raise ValueError("不能链式替换或互换词形")
-                resolved[w]=v
-            if set(resolved)!=current:raise ValueError("有词形未经核对")
-            return resolved
-        result.update(_ask(request,error_type,WORD_TASK,FORMS,
-                           dict(candidates=group,titles=titles),decode))
-    return {k:v for k,v in result.items() if k!=v}
+        choices=defaultdict(set)
+        for item in _suggestions(request,WORD_TASK,FORMS,dict(candidates=group,titles=titles),"forms"):
+            w=item.get("word")
+            value=item.get("canonical")
+            if not isinstance(w,str) or w not in current or not isinstance(value,str):
+                continue
+            word=value.strip().lower()
+            if not re.fullmatch("[a-z]+(?:-[a-z]+)*",word):
+                continue
+            choices[w].add(normalize(word))
+        # Missing or conflicting replies never change the original spelling.
+        for w,options in choices.items():
+            if len(options)==1:
+                canonical=next(iter(options))
+                if canonical not in wanted:
+                    result[w]=canonical
+    return result
 
 
 def _span_schema(group):
@@ -112,25 +108,53 @@ def phrases(queries, titles, known, request, error_type):
         words=set(w for q in group for w in q.split())
         hints={k:v for k,v in known.items() if k in words or
                (" " in k and any(" "+k+" " in " "+q+" " for q in group))}
-        def decode(reply):
-            tags={}
-            unmatched=[]
-            if not isinstance(reply["roots"],list):
-                raise ValueError("roots 必须是数组")
-            for item in reply["roots"]:
-                label=item["category"].strip()
-                if not isinstance(item["terms"],list) or not label:raise ValueError("请按类别给出词根数组")
-                for term in item["terms"]:
-                    q=term.strip().casefold()
-                    if not q or not any(" "+q+" " in " "+t+" " for t in group):
-                        unmatched.append(q)
-                    else:
+        data=dict(queries=group,titles=titles,known=hints)
+        tags={}
+        for item in _suggestions(request,SPAN_TASK,_span_schema(group),data,"roots"):
+            category=item.get("category")
+            terms=item.get("terms")
+            if not isinstance(terms,list):
+                continue
+            label=category.strip() if isinstance(category,str) else ""
+            for term in terms:
+                if not isinstance(term,str):
+                    continue
+                q=" ".join(term.casefold().split())
+                if q and any(" "+q+" " in " "+t+" " for t in group):
+                    if label:
                         tags[q]=label
-            if unmatched:
-                raise ValueError("仅可使用本批次实际连续词段，未命中 "+json.dumps(unmatched,ensure_ascii=False))
-            return tags
-        return _ask(request,error_type,SPAN_TASK,_span_schema(group),
-                    dict(queries=group,titles=titles,known=hints),decode)
+                    else:
+                        tags.setdefault(q,known.get(q) or "待核实属性")
+        return tags
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for labels in pool.map(scan,_batches(queries)):found.update(labels)
+        for labels in pool.map(scan,_batches(queries)):
+            for q,label in labels.items():
+                if label!="待核实属性" or q not in found:
+                    found[q]=label
     return found
+
+
+LABEL_TASK=SAFE+"""
+根据每个词根在完整买家搜索词里的含义，结合商品标题，为每个编号给出一个简短中文类别。
+例如核心产品、场景、颜色、功能、风格、材质、花型、尺寸、形状、人群、品牌，也可使用更适切的类别。
+只返回编号对应的类别，不改动词根，不写解释。标题只作为理解语义的补充。确实无法分辨时写待核实属性。"""
+
+
+def complete_labels(words, support, titles, request, error_type):
+    # Use local IDs instead of asking the model to transcribe search terms again.
+    resolved={}
+    rows=[[word,support[word]] for word in words if support.get(word)]
+    for batch in _batches(rows):
+        inputs={"label_"+str(i):row for i,row in enumerate(batch)}
+        data=dict(roots_and_queries=inputs,titles=titles)
+        schema=_schema(**dict.fromkeys(inputs,_TEXT))
+        try:
+            reply=request(LABEL_TASK+"\nDATA_JSON\n"+json.dumps(data,ensure_ascii=False),schema)
+        except error_type:
+            # This is a display-only enrichment, never discard a completed review.
+            break
+        for key,(word,_) in inputs.items():
+            label=reply.get(key) if isinstance(reply,dict) else None
+            if isinstance(label,str) and label.strip() and label.strip()!="待核实属性":
+                resolved[word]=label.strip()
+    return resolved

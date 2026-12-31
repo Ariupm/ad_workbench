@@ -148,6 +148,9 @@ def lexical_evidence(rows,titles,extra,reviewer,progress):
     active=sorted({r["normalized"] for r in text_rows if r["negative"]=="none"})
     if progress:progress("逐批核对完整多词属性和属性组合，不按出现次数筛选")
     labels=_lex.phrases(active,titles,LABELS,request,ReviewError)
+    for q,label in labels.items():
+        if label=="待核实属性":
+            labels[q]=_label(q) or label
     labels.update({normalize(k,aliases):v for k,v in extra.items()})
     return words,labels,titles
 
@@ -172,7 +175,7 @@ def _number(value, *, count=False, optional=False):
     return int(n) if count else float(n)
 
 
-def _negative(r):
+def _negative(r, *, allow_missing=False):
     """The row flag is a summary, never one more negative beside the details."""
     labels = r.get("st_negatives") or r.get("negative_entries") or []
     if isinstance(labels, (dict, str)):
@@ -207,24 +210,26 @@ def _negative(r):
         if not text and len(labels) <= 1:
             text = r.get("negative_term")
         if not text and phrase and len(labels) > 1:
-            raise ValueError("同一行有多条已有否定，但缺少实际否定词组，请核对搜索词明细。")
-        if not text:
+            if not allow_missing:
+                raise ValueError("同一行有多条已有否定，但缺少实际否定词组，请核对搜索词明细。")
+            text=""
+        elif not text:
             # A legacy flag or an exact match can use the query itself.
             text = r.get("query", r.get("term"))
         group_id = (group_id or r.get("ad_group_id") or r.get("group_id") or "") if scope == "ad_group" else ""
-        parsed.append(dict(kind="phrase" if phrase else "exact", scope=scope, term=normalize(text),
+        parsed.append(dict(kind="phrase" if phrase else "exact", scope=scope, term=normalize(text) if text else "",
                            raw_term=text, group_id=str(group_id),
                            negative_id=str(entry.get("negative_id") or entry.get("keyword_id") or "")))
     return parsed
 
 
-def _row(campaign, r):
+def _row(campaign, r, *, allow_missing=False):
     for key in ("profile_id", "campaign_id", "portfolio_id", "currency"):
         if r.get(key) and campaign.get(key) and str(r[key]) != str(campaign[key]):
             raise ValueError("搜索词与选定广告活动的归属或币种不一致")
     term = r.get("query", r.get("term"))
     normalized = normalize(term)
-    entries = _negative(r)
+    entries = _negative(r,allow_missing=allow_missing)
     # Keep the legacy, mutually exclusive row counts and display fields. Only
     # coverage uses the full list, so multiple matches never multiply spend.
     primary = max(entries, key=lambda e: (e["kind"] == "phrase", e["scope"] == "campaign"),
@@ -338,6 +343,7 @@ def _aggregate(rows, extra, forms=None):
     for r in rows:
         for entry in r["negative_entries"]:
             key,word=entry["kind"],entry["term"]
+            if not word:continue
             if entry["scope"]=="campaign":
                 full[key].add(word)
             else:
@@ -402,12 +408,21 @@ def _scope_notes(campaign, rows, stats, plan):
                      f"花费 {_money(impact['spend'],cur)}、{impact['orders']} 单。历史花费不等于可节省金额。")
 
 
-def analyze(campaign, rows, period, *, reviewer=None, progress=None):
+def analyze(campaign, rows, period, *, reviewer=None, progress=None, statistics_only=False, best_effort=False):
     """Build a complete, JSON-serializable seven-sheet report for one Lingxing campaign."""
-    normalized = [_row(campaign,r) for r in rows]
+    normalized = [_row(campaign,r,allow_missing=statistics_only) for r in rows]
     extra={normalize(q):label for q,label in (campaign.get("root_labels") or {}).items() if label}
     titles=[normalize(t) for t in (campaign.get("product_titles") or [campaign.get("product_title")]) if t]
-    forms, extra, titles = lexical_evidence(normalized,titles,extra,reviewer,progress)
+    forms={}
+    if best_effort and not statistics_only:
+        request=reviewer or _judge._transport.request
+        def reviewer(prompt,schema):
+            try:
+                return request(prompt,schema)
+            except _judge._transport.InvalidReply:
+                return {}
+    if not statistics_only:
+        forms, extra, titles = lexical_evidence(normalized,titles,extra,reviewer,progress)
     stats, labels, support, active = _aggregate(normalized,extra,forms)
     total = stats["total"]
     groups = {r["group_id"] or r["group_name"]:r["group_name"] or r["group_id"]
@@ -420,6 +435,10 @@ def analyze(campaign, rows, period, *, reviewer=None, progress=None):
     categories = {q:labels.get(q) or _label(q) or "待核实属性"
                   for q,g in sorted(stats["roots"].items(),key=lambda item:(-item[1]["clicks"],-item[1]["coverage"],item[0]))
                   if labels.get(q) and labels[q] not in {"连接词","待核实属性"}}
+    # Keep explicitly identified roots in the review even if their category is blank.
+    for q,label in extra.items():
+        if label=="待核实属性" and q in stats["roots"]:
+            categories.setdefault(q,label)
     cost = _money(total["cpa"],currency)
     basis = (f"全活动未标记否定流量的 CPA 为 {cost}。主要比较 CPA，结合 CVR、ACoS 和成交词核对风险。"
              if total["cpa"] else "有效订单或花费为零，缺少可比较的 CPA，暂不按相对成本判断优劣。")
@@ -430,12 +449,13 @@ def analyze(campaign, rows, period, *, reviewer=None, progress=None):
     notes = [f"活动 ID {campaign.get('campaign_id') or '待核对'}，按活动读取全部广告组及投放。"
              "搜索词报告中的词面不代表商品实物属性。"]
     threshold, harvest_floor = _thresholds(campaign,currency,notes)
-    if threshold is not None:
+    if threshold is not None and not statistics_only:
         notes.append(f"精准否定仅考虑花费至少 {_money(threshold,currency)} 的零单完整词，结合约 20 次点击和本活动 CPA 综合判断。"
                      f"收割需超过 20 次点击、至少 2 单、花费达到 {_money(harvest_floor,currency)} 且 CPA 合理。")
     if titles:notes.append("投放商品标题核对依据为 "+"、".join(dict.fromkeys(campaign.get("product_titles") or [campaign.get("product_title")]))+"。")
-    notes.append("以实际花费和成交判断。词组否定同时汇总出单与未出单词，复核可能被拦截的实际订单。")
-    notes.append("词根词频不设订单门槛。用于拓词和组合的属性根至少 3 单，以 CPA 为主，数据量大优先，较小数据可补充。")
+    if not statistics_only:
+        notes.append("以实际花费和成交判断。词组否定同时汇总出单与未出单词，复核可能被拦截的实际订单。")
+        notes.append("词根词频不设订单门槛。用于拓词和组合的属性根至少 3 单，以 CPA 为主，数据量大优先，较小数据可补充。")
     if len(groups)>1:
         notes.append("多广告组按搜索词合并。活动级否定会影响所有广告组，请逐组复核成交和商品差异。")
     if any(r["negative"]!="none" for r in normalized):
@@ -449,8 +469,31 @@ def analyze(campaign, rows, period, *, reviewer=None, progress=None):
                 currency=currency, source="领星广告活动搜索词报告，使用报告归因口径，未提供具体归因天数。",
                 basis=basis,minClicks=None,minSpend=threshold,minHarvestSpend=harvest_floor,core="",categories=categories,
                 phrase=[],exact=[],harvest=[],expand=[],tests=[],exclude=[],notes=notes,empty={})
-    _judge.review(stats, plan, support, active, {r["normalized"] for r in normalized},
-                  titles, lambda q:normalize(q,forms), _metrics, _hit, reviewer, progress)
+    if statistics_only:
+        notice="本次提供搜索词明细、词根及广告指标，可直接查看和导出。"
+        if campaign.get("negative_details_missing"):
+            notes.append("部分已有否定缺少词组原文，已标记的行只计入原始明细。")
+        plan["basis"]="指标按有效搜索词汇总，已标记的否定行保留在原始明细中。"
+        plan["review"]=dict(mode="statistics_only",provider="本机统计",notice=notice,
+                            rounds=0,exactReview=[],skippedPhrases=[])
+        notes.insert(0,notice)
+        # Include unclassified observed words even when there is no known label.
+        for q in stats["roots"]:
+            if " " not in q and q not in STOP:
+                categories.setdefault(q,"未分类")
+    else:
+        if best_effort:plan["incomplete"]=[]
+        _judge.review(stats, plan, support, active, {r["normalized"] for r in normalized},
+                      titles, lambda q:normalize(q,forms), _metrics, _hit, reviewer, progress)
+        # Let all normal review stages supply categories first. Batch only remaining gaps.
+        root_labels=plan.get("rootLabels",{})
+        missing=[q for q,label in root_labels.items() if label=="待核实属性"]
+        if missing:
+            if progress:progress("结合完整搜索词和商品标题补充词根分类")
+            fixed=_lex.complete_labels(missing,support,titles,reviewer or _judge._transport.request,ReviewError)
+            root_labels.update(fixed)
+            plan["categories"].update({q:v for q,v in fixed.items() if q in plan["categories"]})
+            plan["review"]["detailCategories"]=dict(root_labels)
     plan["review"]["combinationMode"]=COMBINATION_MODE
     plan["review"]["wordForms"]=forms
     plan["review"].setdefault("orderReview",[])
@@ -479,13 +522,20 @@ def analyze(campaign, rows, period, *, reviewer=None, progress=None):
     plan["already_harvested"]=[q+" "+core for q,_ in plan["expand"] if q+" "+core in plan["harvest"]]
     if plan["already_harvested"]:
         notes.append("数据型拓词中下列完整词已收割，不重复投放，分别为 "+"、".join(plan["already_harvested"])+"。")
-    if threshold is None:
+    if statistics_only:
+        plan["empty"]={name:notice for name in
+                       ("词组否定","精准否定","优质词收割","数据型拓词","人造组合测试")}
+        plan["empty"]["词根词频"]="本期没有可统计的文字词根。"
+    elif threshold is None:
         plan["empty"]["优质词收割"]="缺少本期汇率。"
         plan["empty"]["精准否定"]="缺少本期汇率，无法核实 15 美元门槛。"
     elif not plan["exact"]:
         audit=plan["review"].get("exactReview",[])
         plan["empty"]["精准否定"]=(f"完成 {len(audit)} 个候选的逐词复核，无需单独精准否定。"
                                    if audit else "未发现达到金额条件且未被已有否定覆盖的零单完整词。")
+    # An unanswered item is neither a recommendation nor a negative conclusion.
+    for module in plan.pop("incomplete",[]):
+        plan["empty"][module]="本次暂无可展示的内容。"
     return json.loads(json.dumps(dict(stats=stats, plan=plan, rows=normalized), default=float, allow_nan=False))
 
 

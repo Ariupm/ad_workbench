@@ -56,7 +56,7 @@ def _read(tool, **kwargs):
 
 def _number(row, field):
     value = row.get(field)
-    if value is None:
+    if value is None or (field in ('impressions','sales') and value in ('','--')):
         return None
     try:
         number = Decimal(str(value))
@@ -119,7 +119,7 @@ def _pages(tool, period, profiles, size, *, money=True, **keys):
             if key in seen:
                 raise _Inconsistent('领星分页出现重复明细，请刷新。')
             seen.add(key)
-            if tool == _TERM and any(_number(r, k) is None for k in fields):
+            if tool == _TERM and any(_number(r,k) is None and k in ('clicks','orders','spends') for k in fields):
                 raise ValueError('领星搜索词报告缺少核心指标。')
             rows.append(r)
             count += 1
@@ -130,7 +130,10 @@ def _pages(tool, period, profiles, size, *, money=True, **keys):
         for k, value in zip(fields, expected):
             if value is None:
                 continue
-            actual = sum((_number(r, k) or Decimal(0)) for r in rows)
+            values = [_number(r,k) for r in rows]
+            if tool == _TERM and k in ('sales','impressions') and None in values:
+                continue
+            actual = sum(v or Decimal(0) for v in values)
             if actual != value:
                 raise _Inconsistent('领星明细与本报告汇总不符，请稍后重试。')
     return rows
@@ -207,6 +210,7 @@ def campaigns(port: dict, period: str) -> list[dict]:
 
 class NegativeEvidenceError(ValueError):
     """An existing negative flag cannot be tied to its actual keyword."""
+    rows: list[dict] | None = None
 
 
 def _resolve_multi_phrases(campaign, rows):
@@ -286,5 +290,10 @@ def terms(campaign: dict, period: str) -> list[dict]:
         for k in ('profile_id','portfolio_id','campaign_id','ad_group_id','keyword_id','target_id'):
             if r.get(k) is not None:
                 r[k] = str(r[k])
-    _resolve_multi_phrases(campaign, rows)
+    try:
+        _resolve_multi_phrases(campaign, rows)
+    except NegativeEvidenceError as exc:
+        # Only expose rows after the full report and all campaign identities passed verification.
+        exc.rows = rows
+        raise
     return rows

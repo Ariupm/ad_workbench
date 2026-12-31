@@ -5,9 +5,12 @@ const cols=[[],['BCF','DEG','HI'],['BD','C',''],['BE','CDF','G'],['DEF','G',''],
 const forms={1:['GDF','HDE','IFC'],3:['FCE','GCD'],5:['GEF','IFD']};
 export function workbookSheets(s,p,assert=()=>{}){
 const {counts:n,total:t,roots,terms,negatives:neg}=s;
+const only=p.statisticsOnly===true||p.review?.mode==='statistics_only';
+// Never surface an unfinished review. The metrics and identified roots remain available.
+if(only)p={...p,phrase:[],exact:[],harvest:[],expand:[],tests:[]};
 const names=['整体基准','词组否定','精准否定','优质词收割','数据型拓词','词根词频','人造组合测试'];
 const headers=[
- ['项目','数据'],
+ ['项目',only?'数据（仅统计）':'数据'],
  ['词根','搜索词数','点击','花费','广告销售额','订单','CPA','ACoS','CVR','判断说明'],
  ['精准否定搜索词','点击','花费','订单','说明'],
  ['优质搜索词','点击','花费','广告销售额','订单','CPA','ACoS','建议匹配方式'],
@@ -103,10 +106,15 @@ base.push(['报告周期',p.period],['广告活动',p.campaign],['广告组',p.g
  ['原始搜索词行数',n.raw],['已标记精准否定行数',n.negative_exact],['未否定搜索词行数',n.active],
  ['未否定文本搜索词数',n.text],['未否定曝光量',t.impressions],['未否定点击量',t.clicks],
  ['CTR',t.ctr],['CPC',t.cpc],['广告花费',t.spend],['广告销售额',t.sales],['广告订单',t.orders],
- ['CVR',t.cvr],['ACoS',t.acos],['CPA',t.cpa],['判断原则',p.basis],
+ ['CVR',t.cvr],['ACoS',t.acos],['CPA',t.cpa],[only?'统计口径':'判断原则',p.basis],
  ['站点及币种',p.market+' / '+p.currency],['已标记词组否定行数',n.negative_phrase],['有效 ASIN 行数',n.asin],
  ['归一后完整搜索词组数',n.normalized],['来源',p.source]);
 // The site supplies a combined threshold note. Standalone skill plans may omit it.
+if(only){
+  const message=p.review?.notice||p.notes?.[0]||'已汇总搜索词，模型复核未完成。';
+  base.push(['报告状态','仅统计 · 本次未生成否定、收割或拓词建议。'],['统计说明',message]);
+  for(const note of (p.notes||[]))if(note&&note!==message)base.push(['补充说明',note]);
+}else{
 if(p.review?.provider==='Codex')base.push(['运营判断','Codex 根据原对话综合判断，表内实绩由程序计算核对。']);
 const stated=current && (p.notes||[]).some(note=>typeof note==='string'
   && note.startsWith('精准否定') && note.includes('收割需超过 20 次点击、至少 2 单'));
@@ -116,6 +124,7 @@ if(!stated && current && floor(p.minHarvestSpend,20)){
   base.push(['本次优质词收割参考','点击超过 20 次，订单至少 2 单，花费至少 '+p.minHarvestSpend+' '+p.currency+'。以活动 CPA 为主，ACoS 辅助判断。']);
 }
 for(const note of (p.notes||[]))base.push(['复核说明',note]);
+}
 const sets=[base,phrase,exact,harvest,expand,freq,tests];
 // Keep data, formatting, headers and formulas together when restoring the final seven-sheet order.
 const order=v8?['base','phrase','exact','harvest','roots','expand','tests']:keys;
@@ -124,6 +133,6 @@ const sheets=order.map(key=>{
   return {key,name:names[index],headers:headers[index],rows:sets[index],widths:widths[index],
           formats:cols[index],formulas:forms[index]||[]};
 });
-for(const sheet of sheets.slice(1))if(!sheet.rows.length)base.push([sheet.name,p.empty?.[sheet.name]||'本期无足够证据，不列建议。']);
+for(const sheet of sheets.slice(1))if(!sheet.rows.length)base.push([sheet.name,p.empty?.[sheet.name]||(only?(sheet.key==='roots'?'本次未识别出可列示的词根。':'模型复核未完成，本次不提供建议。'):'本期无足够证据，不列建议。')]);
 return sheets;
 }
