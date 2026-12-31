@@ -56,6 +56,8 @@ def review_call(*records, campaign=CAMPAIGN, draft=None, final=None, forms=None,
         options=dict(final or {})
         selection=options.pop("harvest",[])
         attrs=list(dict.fromkeys(options.pop("combinationRoots",[])+[r['term'] for r in options.pop('expand',[])]))
+        if "product" in schema["properties"]:
+            return dict(product="none",reason="此测试未指定可供补选的产品词")
         if "decisions" in schema["properties"]:
             if single:return single(data)
             return dict(decisions=[dict(term=x['term'],status='selected',reason='核对单属性目标') for x in data['candidates']])
@@ -261,8 +263,7 @@ class TermEngineTests(unittest.TestCase):
           dict(core="rug",expand=[expand("tiny")]),dict(exact=[choice("blocked")]),
           dict(core="rug",combinationRoots=["tiny","red"]),
           dict(core="rug",combinationRoots=["yellow","blue"]),
-          dict(core="rug",combinationRoots=["rug","red"]),
-          dict(phrase=[choice("blue"),choice("blue red")])]:
+          dict(core="rug",combinationRoots=["rug","red"])]:
             with self.subTest(invalid=invalid),self.assertRaises(engine.ReviewError):
                 review_call(record("red rug",25,25,3),record("blue red rug",20,10,4),
                    record("tiny rug",12,11,2),record("blocked",23,31,st_negative="活动精准否定"),final=invalid)

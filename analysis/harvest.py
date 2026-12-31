@@ -16,6 +16,11 @@ CPA 略高不自动淘汰，低客单价导致的高 ACoS 也不能单独否决�
 不要修改词面，不要自行增删候选，不要生成投放指令。"""
 
 
+def facts(m,currency):
+    cost=f"，CPA {m['cpa']:.2f} {currency}" if m.get("cpa") is not None else ""
+    return f"本期 {m['clicks']} 次点击，花费 {m['spend']:.2f} {currency}，{m['orders']} 单{cost}。"
+
+
 def _gaps(m, floor, currency):
     issues = []
     if m["clicks"] <= 20:
@@ -64,6 +69,7 @@ def review_harvest(stats, plan, ask, progress=None):
         def convert(reply):
             results = {}
             pending = set(batch)
+            conflicts = set()
             rows = reply.get("harvestReview") if partial else reply["harvestReview"]
             if partial and not isinstance(rows, list):
                 return {}
@@ -72,15 +78,18 @@ def review_harvest(stats, plan, ask, progress=None):
                     continue
                 q = " ".join(row["term"].casefold().split()) if partial else row["term"]
                 reason = row.get("reason")
-                if (q not in pending or row.get("status") not in ("selected", "excluded")
-                        or not isinstance(reason, str) or not reason.strip()):
-                    if not partial:
-                        raise ValueError("每个入围完整词须按原词面回答一次，附收割结论及判断理由")
-                    pending.discard(q)
-                    results.pop(q, None)
+                status=row.get("status")
+                if q not in batch or status not in ("selected","excluded"):
+                    if not partial:raise ValueError("请根据入围完整词的实绩作出收割判断。")
                     continue
-                pending.remove(q)
-                results[q] = (row["status"], reason.strip())
+                if q in results and results[q][0]!=status:
+                    conflicts.add(q)
+                    results.pop(q)
+                    pending.add(q)
+                if q in conflicts or q in results:continue
+                pending.discard(q)
+                reason=reason.strip() if isinstance(reason,str) else ""
+                results[q] = (status,reason or facts(terms[q],plan["currency"]))
             if pending and not partial:
                 raise ValueError("漏答完整搜索词 " + "、".join(q for q in batch if q in pending))
             return results

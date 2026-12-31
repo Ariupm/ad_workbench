@@ -335,6 +335,43 @@ def orders(stats,plan,seen,titles,attrs,ask,progress,conflicts):
     plan['notes'].append(review['groupSummary'])
 
 
+CORE_TASK=BOUNDARY+"""
+为本期两种拓词共选一个必要核心产品词。对照真实商品标题、完整成交查询、属性适用性及各候选的覆盖、点击、订单、CPA。
+比较品类词与更具体的完整产品表达。优先代表本活动实际需求、能与有效属性自然搭配的表达，不预设词、顺序或固定分数。
+candidates 按 format 给出词根实绩，末项为分类提示。不要将属性拼成核心，不要合并多个备选。
+在 product 只填一个候选编号。确实没有受数据支持的产品表达才填 none。reason 简述语义和商品适用依据，数字由程序填入。"""
+
+
+def choose_missing_core(stats,plan,titles,attrs,ask,progress):
+    """Resolve the shared product once, before either expansion consumes it."""
+    if plan.get('core') or not attrs:return
+    roots=stats['roots']
+    labels=plan.get('rootLabels',{})
+    options=dict.fromkeys(plan['categories'])
+    for q,label in labels.items():
+        if '产品' in label or '品类' in label:options[q]=None
+    blocked=stats['negatives']['phrase']+list(dict(plan['phrase']))
+    choices={str(i):q for i,q in enumerate(options)
+             if q in roots and q not in attrs and not any(' '+w+' ' in ' '+q+' ' for w in blocked)}
+    if not choices:return
+    progress('结合本期成交、覆盖和商品标题选定两类拓词共用的产品词')
+    candidates={k:line(q,roots[q])+[labels.get(q,'')] for k,q in choices.items()}
+    evidence=dict(format=FIELDS,total=stats['total'],currency=plan['currency'],titles=titles,
+                  attributes=list(attrs),candidates=candidates,
+                  converting=[line(q,m) for q,m in stats['terms'].items() if m['orders']])
+    schema=obj(product=dict(type='string',enum=[*choices,'none']),reason=STR)
+    result=ask(CORE_TASK,evidence,schema,lambda d:(choices.get(_text(d.get('product'))),_text(d.get('reason'))))
+    plan['review']['rounds']+=1
+    if not result or not result[0]:return
+    q,why=result
+    m=roots[q]
+    cost=f"，CPA {m['cpa']:.2f} {plan['currency']}" if m['cpa'] is not None else ""
+    reason=f"整根覆盖 {m['coverage']} 个完整词，{m['clicks']} 次点击，{m['orders']} 单{cost}。"+why
+    plan.update(core=q,coreReason=reason)
+    plan['review']['coreSource']='product_selection'
+    plan['notes'].append("必要核心词 "+q+"。"+reason)
+
+
 def apply(stats,plan,seen,titles,ask,progress,harvest,conflicts):
     review=plan['review']
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -345,7 +382,16 @@ def apply(stats,plan,seen,titles,ask,progress,harvest,conflicts):
     labels=plan.setdefault('rootLabels',dict(plan['categories']))
     labels.update(selected)
     plan['categories']=selected
+    choose_missing_core(stats,plan,titles,attrs,ask,progress)
     core=plan['core']
+    if not core:
+        if attrs:
+            note='未能从本期搜索词确定共用产品词，两类拓词没有生成候选。'
+            for name in ('数据型拓词','人造组合测试'):
+                plan.setdefault('empty',{})[name]=note
+            plan['notes'].append(note)
+        else:
+            plan['notes'].append('核心词未确定。'+plan.get('coreReason',''))
     cores={core:plan.get('coreReason','')} if core else {}
     review.update(detailCategories=dict(labels),focusSummary=summary,combinationRoots=list(attrs),
                   attributeReasons=attrs,attributeTiers=tiers,coreExpressions=cores)

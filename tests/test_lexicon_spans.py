@@ -162,7 +162,7 @@ class TestReviewSchema(unittest.TestCase):
         report, prompts = review_call(record("mint rug", 5, 3),
             draft=dict(compare=["mint 5 clicks", "mint"], roots=[
                 dict(term="only in title", category="花型"), dict(term="rug", category="  ")]))
-        self.assertEqual(set(prompts[1]["recheck"]), {"mint"})
+        self.assertEqual(set(prompts[1]["recheck"]), {"mint","rug","mint rug"})
         self.assertNotIn("mint 5 clicks", report["stats"]["roots"])
         self.assertNotIn("only in title", report["plan"]["rootLabels"])
         self.assertEqual(report["plan"]["review"]["provider"], "Codex")
