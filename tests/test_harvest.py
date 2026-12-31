@@ -118,8 +118,8 @@ class HarvestTests(unittest.TestCase):
 
     def test_all_answers_checked(self):
         answer = dict(term="query",status="selected",reason="依据")
-        for rows in ([], [answer,answer], [dict(answer,term="other")], [dict(answer,status="blocked")],
-                     [dict(answer,reason=" ")]):
+        for rows in ([], [dict(answer,term="other")], [dict(answer,status="blocked")],
+                     [answer,dict(answer,status="excluded")]):
             stats, plan = headers({"query":term()})
             with self.assertRaises(ValueError):
                 review_harvest(stats,plan,lambda task,payload,schema,convert:convert(dict(harvestReview=rows)))

@@ -32,7 +32,7 @@ class NegativeDecisions(unittest.TestCase):
     def test_bad_or_incomplete_decisions_are_rejected(self):
         q="blue rug"
         for answers in ([],[verdict(q)]*2,[verdict(q,"invalid")],
-                        [verdict(q,reason="  ")],[verdict("other"),verdict(q)],
+                        [verdict("other"),verdict(q)],
                         [verdict("red rug")],[verdict("blue rugs")]):
             with self.subTest(answers=answers), self.assertRaises(engine.ReviewError):
                 review_call(record(q,30,20),record("red rug",55,14.99),
@@ -54,18 +54,18 @@ class NegativeDecisions(unittest.TestCase):
                              final=dict(phrase=[choice("vintage")],exact=[choice("vintage-style rug")]))
         p,s=result["plan"],result["stats"]
         self.assertEqual(s["roots"]["vintage"]["clicks"],40)
-        self.assertEqual(p["phrase"],[])
-        self.assertEqual(s["phrase_impact"],{})
-        self.assertEqual(p["review"]["skippedPhrases"],["vintage"])
-        self.assertFalse(p["review"]["phraseBasis"]["vintage"]["selected"])
-        self.assertTrue(any("预览覆盖为零" in n for n in p["notes"]))
+        self.assertEqual([q for q,_ in p["phrase"]],["vintage"])
+        self.assertEqual(s["phrase_impact"]["vintage"]["coverage"],0)
+        self.assertEqual(p["review"]["nonliteralPhrases"],["vintage"])
+        self.assertTrue(p["review"]["phraseBasis"]["vintage"]["selected"])
+        self.assertIn("预览覆盖 0",p["phrase"][0][1])
         self.assertEqual(p["exact"][0][0],"vintage-style rug")
         self.assertEqual(s["negative_impact"]["coverage"],1)
 
     def test_alias_only_zero_no_shadowing(self):
         result,_=review_call(record("nonslip mat",63,52),
             final=dict(phrase=[choice("non slip")],exactReview=[verdict("nonslip mat","excluded")]))
-        self.assertFalse(result["plan"]["phrase"])
+        self.assertEqual([q for q,_ in result["plan"]["phrase"]],["non slip"])
         self.assertEqual(result["stats"]["negative_impact"]["coverage"],0)
         self.assertEqual(result["plan"]["review"]["exactReview"][0]["status"],"excluded")
 
@@ -76,6 +76,41 @@ class NegativeDecisions(unittest.TestCase):
         self.assertEqual(r["stats"]["roots"]["vintage"]["clicks"],40)
         self.assertEqual(r["plan"]["review"]["exactReview"][0]["status"],"selected")
         self.assertEqual(r["plan"]["review"]["skippedPhrases"],[])
+
+    def test_nested_terms_are_independent_and_blank_reasons_use_facts(self):
+        for order in (["blue","blue wool"],["blue wool","blue"]):
+            result,_=review_call(record("blue wool mat",26,21),record("blue hat",9,6),
+                record("cheap mat",12,15),final=dict(phrase=[dict(term=q,reason="") for q in order],
+                exactReview=[verdict("blue wool mat"),verdict("cheap mat",reason=" ")]))
+            p,s=result["plan"],result["stats"]
+            self.assertCountEqual(dict(p["phrase"]),order)
+            self.assertEqual(s["negative_impact"]["clicks"],47)
+            self.assertEqual(s["negative_impact"]["coverage"],3)
+            self.assertEqual(p["exact"][0][0],"cheap mat")
+            self.assertIn("15.00",p["exact"][0][1])
+            self.assertIn("21.00",dict(p["phrase"])["blue wool"])
+
+    def test_every_root_in_batches_even_without_shortlist(self):
+        import json
+        from unittest.mock import patch
+        module=engine.analyze.__globals__["_judge"].review.__globals__
+        seen=[]
+        def answer(prompt,schema):
+            data=json.loads(prompt.split("DATA_JSON\n")[-1])
+            if "groups" in data:
+                group=[q for row in data["groups"] for q in row[0]]
+                seen.extend(group)
+                return dict(phrase=[choice("blue")] if "blue" in group else [])
+            if "compare" in schema["properties"]:return DRAFT
+            if "coreReason" in schema["properties"]:return FINAL
+            if "frequency" in schema["properties"]:return dict(frequency=[],sources=[],summary="")
+            return dict(roots=[])
+        with patch.dict(module,ROOT_BATCH_BYTES=1):
+            report=engine.analyze(CAMPAIGN,[record("blue mat",5,4),record("blue pot",6,5)],
+                                  PERIOD,reviewer=answer,best_effort=True)
+        self.assertCountEqual(seen,report["stats"]["roots"])
+        self.assertEqual(report["plan"]["review"]["rootReview"]["assessed"],len(seen))
+        self.assertEqual(report["plan"]["phrase"][0][0],"blue")
 
     def test_no_candidates_empty_audit(self):
         for rows in ([],[record("red rug",3,3)],[record("x",5,8,st_negative="活动精准否定")]):

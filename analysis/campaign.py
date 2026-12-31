@@ -540,10 +540,9 @@ def analyze(campaign, rows, period, *, reviewer=None, progress=None, statistics_
         stats["phrase_impact"][q] = impact
         root = stats["roots"][q]
         if root["coverage"]!=impact["coverage"]:
-            detail=(f"整根统计含标点分词或连写，共 {root['coverage']} 词、{root['clicks']} 点击、"
-                    f"花费 {_money(root['spend'],currency)}、{root['orders']} 单。表中数值按本站连续词组预览，"
-                    f"少覆盖 {root['coverage']-len(matched)} 词、{root['clicks']-impact['clicks']} 点击、"
-                    f"{root['orders']-impact['orders']} 单。")
+            detail=(f"本表按整根统计，含标点分词或连写。按连续词组预览覆盖 {len(matched)} 词、"
+                    f"{impact['clicks']} 点击、花费 {_money(impact['spend'],currency)}、{impact['orders']} 单，"
+                    f"比整根少覆盖 {root['coverage']-len(matched)} 词。")
             plan["phrase"][i]=[q,note+" "+detail]
     _scope_notes(campaign, rows, stats, plan)
     plan["already_harvested"]=[q+" "+core for q,_ in plan["expand"] if q+" "+core in plan["harvest"]]

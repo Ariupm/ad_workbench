@@ -52,6 +52,37 @@ class TestPartialModules(unittest.TestCase):
         self.assertNotRegex(json.dumps(self.plan, ensure_ascii=False), "unreviewed|未复核|未完成|漏答")
         return self.plan["review"]
 
+    def test_missing_core_uses_actual_product_for_both_modules(self):
+        self.roots("blue","washable")
+        self.plan.update(core="",coreReason="缺少单个核心",rootLabels={"entry mat":"核心产品词","mat":"品类"})
+        self.stats["roots"].update({"entry mat":metrics(coverage=9),"mat":metrics(coverage=11)})
+        self.responses["product"]=lambda data:dict(
+            product=next(k for k,v in data["candidates"].items() if v[0]=="entry mat"),reason="用途明确。")
+        self.responses["decisions"]=dict(decisions=[decision("blue entry mat"),decision("washable entry mat")])
+        self.responses[2]=dict(suggestions=[group(["blue","washable"])],summary="两种属性")
+        review=self.apply()
+        self.assertEqual(self.calls.count("product"),1)
+        self.assertEqual(self.plan["core"],"entry mat")
+        self.assertIn("9 个完整词",self.plan["coreReason"])
+        self.assertEqual(set(review["coreExpressions"]),{"entry mat"})
+        self.assertEqual(len(self.plan["expand"]),2)
+        self.assertEqual(self.plan["tests"][0][3],"entry mat")
+        self.assertNotIn("核心词未确定",str(self.plan["notes"]))
+
+    def test_unavailable_core_never_invents_a_product_or_loses_harvest(self):
+        self.roots("blue","washable")
+        self.plan.update(core="",rootLabels={"entry mat":"核心产品词"})
+        self.stats["roots"]["entry mat"]=metrics()
+        self.stats["terms"]["entry mat"]=metrics()
+        self.responses["product"]=ReviewError("service unavailable")
+        self.responses["harvestReview"]=dict(harvestReview=[decision("entry mat")])
+        self.apply()
+        self.assertEqual(self.plan["core"],"")
+        self.assertEqual(self.plan["harvest"],["entry mat"])
+        self.assertEqual(self.plan["expand"],[])
+        self.assertEqual(self.plan["tests"],[])
+        self.assertIn("共用产品词",self.plan["empty"]["人造组合测试"])
+
     def test_failed_focus_keeps_local_categories_and_independent_harvest_decisions(self):
         self.roots("blue", "soft")
         self.responses["frequency"] = ReviewError("不可用")
@@ -64,10 +95,10 @@ class TestPartialModules(unittest.TestCase):
         review = self.apply()
         self.assertCountEqual(self.calls, ["frequency", "harvestReview"])
         self.assertEqual(self.plan["categories"], {"blue": "本地分类", "soft": "本地分类"})
-        self.assertEqual(self.plan["harvest"], ["blue rug"])
+        self.assertEqual(self.plan["harvest"], ["blue rug","large rug"])
         self.assertIn("已有精准否定", review["conflicts"]["blue rug"][0])
         self.assertEqual({x["term"]: x["status"] for x in review["harvestReview"]},
-                         {"blue rug": "selected", "small rug": "observe"})
+                         {"blue rug": "selected","large rug":"selected", "small rug": "observe"})
         self.assertTrue({"优质词收割", "词根词频"} <= set(self.plan["incomplete"]))
         self.assertFalse(self.plan["expand"] or self.plan["tests"])
 

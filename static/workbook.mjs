@@ -51,11 +51,12 @@ const v8=v9||p.policy==='dialogue-codex-v8';
 const v6=v8||['dialogue-codex-v6','dialogue-codex-v7'].includes(p.policy);
 const labelOf=q=>p.categories[q]||p.rootLabels?.[q]||'属性';
 const expanded=new Set();
+const independent=!!p.review?.rootReview;
 const used=new Set(), barred=[...neg.phrase];
 const add=(q,kind)=>{
   assert(text(q) && q===q.trim().replace(/\s+/g,' ').toLowerCase(),'请提供规范词 '+q);
   if(v6&&kind==='positive')return;
-  assert(!used.has(q) && ((v9&&kind==='phrase')||!neg.exact.includes(q)) && !barred.some(x=>hit(q,x)),'重复、已否定或词组冲突 '+q);
+  assert(!used.has(q) && ((v9&&kind==='phrase')||!neg.exact.includes(q)) && !(independent&&kind==='phrase'?neg.phrase:barred).some(x=>hit(q,x)),'重复、已否定或词组冲突 '+q);
   assert(!(p.exclude||[]).includes(q),'已排除 '+q);
   used.add(q);
   if(kind==='phrase')barred.push(q);
@@ -68,10 +69,10 @@ for(const [q,cls] of Object.entries(p.categories).sort(([a],[b])=>roots[b].click
   freq.push([cls,q,x.coverage,x.clicks,x.spend,x.orders,x.cpa,x.acos,x.cvr]);
 }
 for (const [q,note] of p.phrase) {
-  const x=group(v9?s.phrase_impact:roots,q);
-  if(v10)assert(x.coverage>0,'词组缺少连续覆盖 '+q);
+  const x=group(v9&&!independent?s.phrase_impact:roots,q);
+  if(v10&&!independent)assert(x.coverage>0,'词组缺少连续覆盖 '+q);
   assert(text(note) && (v6||text(p.categories[q])),'缺词根分类或说明 '+q);
-  assert(!p.phrase.some(([r])=>r!==q && hit(q,r)),'否定词组重复覆盖 '+q);
+  if(!independent)assert(!p.phrase.some(([r])=>r!==q && hit(q,r)),'否定词组重复覆盖 '+q);
   add(q,'phrase');
   phrase.push([q,x.coverage,x.clicks,x.spend,x.sales,x.orders,x.cpa,x.acos,x.cvr,note]);
 }

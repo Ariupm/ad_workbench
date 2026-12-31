@@ -580,10 +580,11 @@ function guideFor(rules){
    ['判断依据','每个活动单独建立基准。先比较 CPA，再结合点击、花费、转化率和 ACoS。低客单价变体可能拉高 ACoS，仅凭这一项不足以否定。']
  ]],
  ['phrase','词组否定','先看整个词根的获客成本，再核对实际可能拦截的成交词。',[
-   ['整根判断','合并包含该词根的成交和未成交搜索词。零单时看消耗是否充分，有单时看 CPA 是否明显高于本期基准。不设统一倍数或最低点击数。'],
+   ['整根判断','逐一评估全部词根，合并同根下的成交和未成交搜索词。数据量大时分批评估，各批都与同一活动基准比较。'],
+   ['判断依据','零单时看点击和花费是否充分。有成交时看整根 CPA 是否明显偏高，ACoS 辅助判断。词组否定不设固定点击数、花费或 CPA 倍数。'],
    ['覆盖范围','已有精准否定仅拦截同名完整词。词组否定按连续词组估算覆盖，已有词组覆盖的范围不再推荐。广告组级否定按所属组核对。'],
-   ['数值差异','表内数值与否定预览一致。整根统计还识别标点分隔和部分连写，范围有差异时查看「判断说明」和「全部词段」。'],
-   ['零覆盖','预览未命中任何完整搜索词时，保留整根依据和复核说明，跳过该否定建议。它也不会排除精准否定或拓词候选。'],
+   ['数值差异','词组表展示整根实绩，计入标点分隔和部分连写。执行预览另按连续词组估算，合计影响按完整词去重。'],
+   ['独立判断','长短词组按各自完整表现判断，互相包含不删词。连续预览无命中时保留整根判断，不计入预计影响。'],
    ['成交风险','整根判断后再对交叉命中的查询去重。执行前核对可能受影响的成交词，历史花费不能当作预计节省金额。']
  ]],
  ['exact','精准否定','只复核零订单、累计花费至少 '+rules.exactSpend+' 美元且未被已有否定覆盖的完整搜索词。',[
@@ -593,8 +594,10 @@ function guideFor(rules){
    ['否定边界','仅针对该完整词序。例如 rug 5x7 零单时，5x7 rug 仍按自身实绩判断。']
  ]],
  ['harvest','优质词收割','三项样本条件同时达标后，逐词判断是否适合单独投放。',[
+   ['统计单位','按买家输入的完整搜索词统计，不限单词数量。合并单复数和同一词序的等价尺寸，保留不同词序。'],
+   ['合并示例','round rug 和 round rugs 合并。washable round rug 单独计算。查看包含 round rug 的所有搜索词的合计表现，请到「词根词频」。'],
    ['样本条件','点击超过 '+rules.harvestClicks+' 次、订单至少 '+rules.harvestOrders+' 单、历史花费至少 '+rules.harvestSpend+' 美元。非美元报告按本期汇率折算，缺少汇率时无法确认资格。'],
-   ['收割复核','查看每个成交词的去留理由。按完整词自身的 CPA、转化率、ACoS 和订单判断，不借用其他长尾词的订单。'],
+   ['收割复核','以本期活动 CPA 为基准，结合完整词的转化率、订单和 ACoS 判断。可在「收割复核」查看每个成交词的去留理由。'],
    ['冲突提示','已标记否定的原行先排除。其他有效记录合并后若与已有或拟加否定冲突，保留合格词及提示。复制仍包含这些词，投放前须核对范围。'],
    ['匹配建议','优先精准匹配，其次词组匹配。与数据型拓词重合的目标只建一次。'],
    ['月度 ABA','数值越小，搜索频率相对越高。仅辅助了解热度，缺失不降级。不能据此推断商品自然排名或广告位。']
@@ -607,6 +610,7 @@ function guideFor(rules){
  ]],
  ['expand','数据型拓词','一个有效属性加核心产品词。表内点击、订单和 CPA 来自属性词根。',[
    ['核心产品词','结合本期买家用词、覆盖数、点击、订单和 CPA 选择，例如 rug 或 runner rug。两种拓词共用同一核心词和同一批有效属性。'],
+   ['补选核心词','已有有效属性但缺少核心词时，再结合商品标题、买家用词和成交数据补选。仍无法确认时，在报告中说明原因。'],
    ['独立属性','属性需至少 '+rules.attributeOrders+' 单且 CPA 合理。多词属性作为一个整体。例如 non slip 加 runner rug 得到 non slip runner rug。优先考虑数据充分的属性，样本小但高效的可作补充。'],
    ['完整词复核','核对历史表现、表达及实物，排除明确低效、语义冲突、与实物不符或被已有及拟加否定覆盖的目标。'],
    ['匹配与复制','优先词组，其次精准，最后广泛。已收割词可保留来源说明，复制新增词表时自动跳过。']
@@ -647,6 +651,8 @@ function guidePanel(key,r){
  if(!hasConflictReview(r)&&!v5Report(r)&&r.policy!=='dialogue-codex-v4')return '';
  const item=(archivedCombinations(r)?originalV10Guide:isCurrent(r)?guideFor(analysisRules(r.plan.rules)):v9Report(r)?guideV9:v8Report(r)?guideV8:v7Report(r)?guideV7:v6Report(r)?guideV6:v5Report(r)?guideV5:previousGuide).find(x=>x[0]===key);
  if(!item)return '';
+ if(key==='phrase'&&isCurrent(r)&&!archivedCombinations(r)&&!r.plan.review?.rootReview)
+   return '<div class="explanation"><a href="#rules/phrase">查看当前词组否定规则 '+ico('right',14)+'</a></div>';
  const review=r.plan.review||{};
  const rows=hasFocusReview(r)&&key==='roots'?[['本期取舍',review.focusSummary]]:
    hasFocusReview(r)&&key==='tests'?[['本期核心词',r.plan.coreReason],['本期组合',review.groupSummary],...Object.entries(review.attributeReasons||{})]:[];
@@ -668,17 +674,11 @@ function guidePanel(key,r){
 // The overview links to the same definitions as the report tabs.
 function guideOverview(rules){
  const gates=[
-  ['phrase','词组否定','同一词根','比较整根 CPA 与活动基准','结合点击、花费和成交风险判断，连续覆盖为零时跳过。'],
+  ['phrase','词组否定','同一词根','比较整根 CPA 与活动基准','综合点击、花费和成交风险判断，重叠词根按各自实绩复核。'],
   ['exact','精准否定','完整搜索词','零订单，花费 ≥ '+rules.exactSpend+' 美元','约 20 次点击只作参考。达标逐词复核，拟加词组覆盖的词不重复列入。'],
-  ['harvest','优质词收割','完整搜索词','点击 > '+rules.harvestClicks+'，订单 ≥ '+rules.harvestOrders+'，花费 ≥ '+rules.harvestSpend+' 美元','三项同时满足后再看获客成本。优先精准匹配。'],
+  ['harvest','优质词收割','完整搜索词','点击 > '+rules.harvestClicks+'，订单 ≥ '+rules.harvestOrders+'，花费 ≥ '+rules.harvestSpend+' 美元','不限单词数量。三项同时满足后，再与活动 CPA 比较。'],
   ['expand','数据型拓词','单个属性','属性 ≥ '+rules.attributeOrders+' 单且 CPA 合理','结合覆盖与商品适用性选属性，加核心产品词后再查完整词实绩。'],
   ['tests','人造组合测试','多个属性','沿用已筛选的有效属性','先选双属性，有充分依据再补三属性。逐词核查后只列可测试的新词。']
- ];
- const changes=[
-  ['terms','等价尺寸','按明确单位换算，保留尺寸方向和词序。'],
-  ['base','多重否定','保留各条否定及其范围，原行只扣一次。'],
-  ['exact','精否复核','逐个记录达标词的去留和去重理由。'],
-  ['phrase','零覆盖词组','预览无命中时跳过，不挡住其他候选。']
  ];
  return `<section class="panel guideItem ruleOverview" id="guide-overview" aria-labelledby="thresholdTitle">
  <h2 id="thresholdTitle">筛选速查</h2>
@@ -687,17 +687,41 @@ function guideOverview(rules){
  <thead><tr><th scope="col">模块</th><th scope="col">统计单位</th><th scope="col">筛选依据</th><th scope="col">如何复核</th></tr></thead>
  <tbody>${gates.map(([id,title,unit,condition,decision])=>`<tr><th scope="row"><a href="#rules/${id}">${esc(title)}${ico('right',13)}</a></th><td data-field="统计单位">${esc(unit)}</td><td data-field="筛选依据">${esc(condition)}</td><td data-field="如何复核">${esc(decision)}</td></tr>`).join('')}</tbody>
  </table></div>
- <div class="ruleVersions"><h3>V10 的四项修复</h3>
- <div class="ruleChanges">${changes.map(([id,title,explanation])=>`<a href="#rules/${id}"><b>${esc(title)}${ico('right',13)}</b><span>${esc(explanation)}</span></a>`).join('')}</div></div>
+ <p><a href="#rules/changelog">查看更新日志 ${ico('right',14)}</a></p>
+ </section>`
+}
+function guideChangelog(){
+ const releases=[
+  ['2026-12-31','分析规则版本',[
+   ['overview','筛选门槛','筛选速查与各模块说明同步展示生效门槛。新提交的分析使用当前版本，历史报告和排队中的分析保留原版本。']
+  ]],
+  ['2026-12-31','词组否定、精准否定与优质词收割',[
+   ['phrase','全量评估词根','所有词根都按本期完整数据判断。长短词组可同时入选，缺少评审说明时补上实绩。'],
+   ['phrase','分开看实绩和影响','新报告和 Excel 展示整根实绩。否定预览按连续匹配去重，无命中时仍保留整根建议。'],
+   ['exact','精准否定','零单且花费达到 15 美元的完整词逐一复核。约 20 次点击仅供参考。结论明确但缺少说明时补上实绩。'],
+   ['harvest','优质词收割','统一按完整搜索词复核，不限单词数量。点击超过 20 次、订单至少 2 单、花费至少 20 美元的条件保持不变。'],
+   ['expand','补选核心词','有有效属性但缺少核心词时，结合商品和搜索数据补选，供两类拓词共用。'],
+   ['roots','词根分类','自动补全缺失分类。部分评审未完成时，保留其他模块已有的结果。']
+  ]],
+  ['2026-12-30','局域网分析与多人使用',[
+   ['operation','远程分析','同事登录后可按权限使用部署电脑上的 Codex CLI，浏览器端无需安装分析工具。'],
+   ['operation','并发任务','区分各任务的分析日期和排队状态，减少并行评审遇到短期限流时的中断。']
+  ]]
+ ];
+ return `<section class="panel guideItem" id="guide-changelog">
+ <div class="ruleSectionHead"><h2>更新日志</h2><a class="ruleReturn" href="#rules">返回分析规则</a></div>
+ <p>新规则用于新建和重新分析的报告。已保存的报告保留原数据和结论。点击下方条目可查看当前规则。</p>
+ ${releases.map(([date,title,items])=>`<div class="ruleVersions"><h3><time datetime="${date}">${date}</time> · ${esc(title)}</h3>
+ <div class="ruleChanges">${items.map(([id,label,detail])=>`<a href="#rules/${id}"><b>${esc(label)}${ico('right',13)}</b><span>${esc(detail)}</span></a>`).join('')}</div></div>`).join('')}
  </section>`
 }
 function showRules(key,refreshOnly=false){
  const current=cfg.policy===guidePolicy&&pairsFirst(cfg);
  const rules=analysisRules(cfg.rules),ruleGuide=guideFor(rules);
- const active=ruleGuide.some(x=>x[0]===key)?key:'overview';
+ const active=key==='changelog'||ruleGuide.some(x=>x[0]===key)?key:'overview';
  const groups=[['报告工作表',['base','phrase','exact','harvest','roots','expand','tests']],['明细与操作',['terms','raw','operation']]];
  const link=(id,title,number='')=>`<a href="#rules/${id}"${id===active?' aria-current="location"':''}>${number?'<span aria-hidden="true">'+number+'</span>':''}${esc(title)}</a>`;
- const links=link('overview','筛选速查')+groups.map(([group,ids],section)=>'<div><h3>'+group+'</h3>'+ids.map((id,i)=>{
+ const links=link('overview','筛选速查')+link('changelog','更新日志')+groups.map(([group,ids],section)=>'<div><h3>'+group+'</h3>'+ids.map((id,i)=>{
    const item=ruleGuide.find(x=>x[0]===id);
    return link(id,item[1],section?'':String(i+1).padStart(2,'0'))
  }).join('')+'</div>').join('');
@@ -708,7 +732,7 @@ function showRules(key,refreshOnly=false){
     <p>${esc(summary)}</p>${guideBody([id,title,summary,details])}</article>`
  }).join('');
  const edition='V10 · '+ruleLabel(cfg)+' · 双属性优先';
- const sections=guideOverview(rules)+list;
+ const sections=active==='changelog'?guideChangelog():guideOverview(rules)+list;
  if(refreshOnly){
    $('.ruleEdition').textContent=edition;
    $('.guideList').innerHTML=sections;
@@ -737,7 +761,7 @@ function showResult(){
   !only&&r.counts[sub]?btn('copyList','复制词表','copy','sm'):''
  ].join('');
  $('#results').innerHTML=guidePanel(sub,r)+
-   (sub==='phrase'&&hasV9Review(r)&&item.rows.length?note('按整个词根的实绩判断。表中数字与否定预览一致，按连续词组匹配统计。范围差异见判断说明。'):'')+
+   (sub==='phrase'&&hasV9Review(r)&&item.rows.length?note(r.plan.review?.rootReview?'表中按整根统计。长短词组独立判断，覆盖可能重叠。连续匹配的影响范围见预览。':'此历史报告的表格按连续匹配统计，与否定预览一致。重新分析可查看整根实绩。'):'')+
    '<div class="resultTop"><strong>'+esc(item.name)+'</strong><div class="actions reportFilters">'+controls+'</div></div><div id="resultTable"></div>';
  resultTable()
 }
